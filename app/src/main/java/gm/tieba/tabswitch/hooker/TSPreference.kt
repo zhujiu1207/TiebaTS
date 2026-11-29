@@ -19,12 +19,14 @@ import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.BuildConfig
 import gm.tieba.tabswitch.Constants.strings
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.dao.Preferences.getAll
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
 import gm.tieba.tabswitch.dao.Preferences.getIsAutoSignEnabled
 import gm.tieba.tabswitch.dao.Preferences.getIsEULAAccepted
 import gm.tieba.tabswitch.dao.Preferences.putAutoSignEnabled
 import gm.tieba.tabswitch.dao.Preferences.putBoolean
 import gm.tieba.tabswitch.dao.Preferences.putEULAAccepted
+import gm.tieba.tabswitch.dao.SettingsBackup
 import gm.tieba.tabswitch.hooker.TSPreferenceHelper.PreferenceLayout
 import gm.tieba.tabswitch.hooker.TSPreferenceHelper.SwitchButtonHolder
 import gm.tieba.tabswitch.dao.ThreadSnapshotStore
@@ -46,6 +48,10 @@ import gm.tieba.tabswitch.util.getDialogTheme
 import gm.tieba.tabswitch.widget.NavigationBar
 import gm.tieba.tabswitch.widget.TbToast
 import gm.tieba.tabswitch.widget.TbToast.Companion.showTbToast
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class TSPreference : XposedContext(), IHooker, Obfuscated {
@@ -139,7 +145,8 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             }
         }
 
-        // 日志目录选择器的结果回调: 沿继承链找到声明 onActivityResult 的类再 hook
+        // SAF 选择器结果回调(日志目录/设置导出/设置恢复): 沿继承链找到声明
+        // onActivityResult 的类再 hook
         var cls: Class<*>? = findClass(PROXY_ACTIVITY)
         while (cls != null && cls != Any::class.java) {
             val method = try {
@@ -152,18 +159,18 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             }
             if (method != null) {
                 hookAfterMethod(method) { param ->
-                    val handler = sLogDirHandler ?: return@hookAfterMethod
                     // 继承链可能最终挂到基类 onActivityResult(对宿主全部 Activity 生效):
                     // 限定目标类, 避免其他 Activity 以相同 requestCode 收结果时错误消费回调
                     if (param.thisObject !is Activity ||
                         param.thisObject.javaClass.name != PROXY_ACTIVITY
                     ) return@hookAfterMethod
-                    if ((param.args[0] as? Int) != REQUEST_LOG_DIR) return@hookAfterMethod
-                    sLogDirHandler = null
+                    val requestCode = param.args[0] as? Int ?: return@hookAfterMethod
+                    // remove 即消费: 一次选择结果只派发给注册它的页面一次
+                    val handler = sResultHandlers.remove(requestCode) ?: return@hookAfterMethod
                     try {
                         handler(param.args[2] as? Intent)
                     } catch (tr: Throwable) {
-                        Logger.log("处理目录选择结果失败")
+                        Logger.log("处理文件选择结果失败")
                         Logger.log(tr)
                     }
                 }
@@ -172,8 +179,9 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             cls = cls.superclass
         }
 
-        // sLogDirHandler 是静态引用且强持有 activity/logSwitch: SAF 选择器不返回时
-        // (异常/进程切换) onActivityResult 不会触发, 必须在页面销毁时清空, 否则泄漏 Activity
+        // sResultHandlers 按请求码强持有注册的回调(闭包引用 activity 等):
+        // SAF 选择器不返回时(异常/进程切换) onActivityResult 不会触发, 必须在
+        // 页面销毁时清空, 否则泄漏 Activity
         var destroyCls: Class<*>? = findClass(PROXY_ACTIVITY)
         while (destroyCls != null && destroyCls != Any::class.java) {
             val destroyMethod = try {
@@ -186,7 +194,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
                     // 沿继承链可能最终挂到 android.app.Activity.onDestroy, 限定目标类
                     if (param.thisObject is Activity &&
                         param.thisObject.javaClass.name == PROXY_ACTIVITY
-                    ) sLogDirHandler = null
+                    ) sResultHandlers.clear()
                 }
                 break
             }
@@ -232,17 +240,17 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         }
     }
 
-    // 在"运行日志"行标题右侧插入"导出崩溃日志"入口。
+    // 行内文字入口: 在行 LinearLayout 的标题区(首个子项)右侧追加可点击文字按钮。
     // 布局依据(宿主 TbSettingTextTipView, aapt2 dump 22.13 r/NTp): 根 FrameLayout
     // 内的行 LinearLayout 首个子项是 width=0dp/weight=1 的标题区(内含标题
     // TextView), tip/箭头/开关依次排在它后面。入口必须放进这个权重区——
     // 若直接加进行 LinearLayout, WRAP_CONTENT 按钮会压缩权重区的可用空间,
     // 开关的 0.16f 权重随之缩水, 实测开关被推出屏幕右缘
     // 行内嵌套可点击 View 会与整行 OnClickListener 竞争触摸: 内层 View 自身
-    // 的点击监听优先消费, 恰好实现"点文字导出、点行内其它区域不误触"
-    private fun addExportNativeLogButton(activity: Activity, holder: SwitchButtonHolder) {
+    // 的点击监听优先消费, 恰好实现"点文字触发入口、点行内其它区域不误触"
+    // (扩展功能行等带 press 反馈触摸监听的行不冲突: 行监听只改背景色不消费事件)
+    private fun addInlineRowButton(activity: Activity, row: ViewGroup, text: String, onClick: () -> Unit) {
         try {
-            val row = holder.switchButton
             // 行 LinearLayout 的首个 child = weight=1 标题区(文本变化时宽度自适应)
             if (row.childCount < 1) return
             val titleArea = row.getChildAt(0) as? ViewGroup ?: return
@@ -255,27 +263,27 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             } catch (ignored: Throwable) {
                 getColor("CAM_X0109")
             }
-            val exportBtn = android.widget.TextView(activity).apply {
-                text = "导出崩溃日志"
+            val inlineButton = android.widget.TextView(activity).apply {
+                this.text = text
                 textSize = 13f
                 setTextColor(btnColor)
                 setPadding(0, 0, dipToPx(activity, 6f), 0)
                 // 单行省略: 标题区宽度过窄时不再挤压, 交给父容器权重机制
                 maxLines = 1
                 // 文字右对齐+垂直居中: 按钮占据标题区全部剩余空间(width=0+weight=1),
-                // 文字贴到权重区右缘 = 行内箭头左侧, 即"运行日志与箭头之间的空白区"
+                // 文字贴到权重区右缘 = 行内箭头/开关左侧, 即"标题与箭头之间的空白区"
                 gravity = android.view.Gravity.RIGHT or android.view.Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 setOnClickListener { _ ->
-                    exportNativeLog()
+                    onClick()
                 }
             }
             // 追加到标题区末尾(标题 TextView 与隐藏 ImageView 之后):
             // weight=1 吸收标题与箭头之间的全部剩余宽度
-            titleArea.addView(exportBtn)
+            titleArea.addView(inlineButton)
         } catch (tr: Throwable) {
-            // 入口构建失败只损失导出功能, 不影响设置页其余内容
-            Logger.log("导出崩溃日志入口构建失败: $tr")
+            // 入口构建失败只损失该入口, 不影响设置页其余内容
+            Logger.log("行内入口[$text]构建失败: $tr")
         }
     }
 
@@ -297,7 +305,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
 
     // 调起系统文件管理器的目录选择器(SAF), 结果在 onActivityResult hook 中回调
     private fun launchLogDirPicker(activity: Activity, onPicked: (String) -> Unit) {
-        sLogDirHandler = { data ->
+        sResultHandlers[REQUEST_LOG_DIR] = { data ->
             val uri = data?.data
             if (uri == null) {
                 showTbToast("未选择文件夹", TbToast.LENGTH_SHORT)
@@ -324,12 +332,161 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
                 REQUEST_LOG_DIR
             )
         } catch (tr: Throwable) {
-            sLogDirHandler = null
+            sResultHandlers.remove(REQUEST_LOG_DIR)
             Logger.log("打开目录选择器失败")
             Logger.log(tr)
             showTbToast("无法打开文件管理器", TbToast.LENGTH_SHORT)
         }
     }
+
+    // ===== TS 设置备份/恢复 =====
+    // 与"运行日志"同一 SAF 交互模式: 导出走 ACTION_CREATE_DOCUMENT(用户选保存
+    // 位置与文件名), 恢复走 ACTION_OPEN_DOCUMENT(用户选备份文件), 结果经
+    // onActivityResult hook 按请求码派发。快照/写入全部在结果回调内进行,
+    // 选择器覆盖屏幕期间设置不会变化, 回调时刻即导出/恢复时刻
+
+    // 设置备份入口弹窗: 导出与恢复共用一个入口, 二选一后各自走 SAF 文件选择器
+    private fun showBackupDialog(activity: Activity) {
+        val alert = AlertDialog.Builder(activity, getDialogTheme(getContext()))
+            .setTitle("TS设置导出/恢复")
+            .setItems(arrayOf("导出设置到文件", "从文件恢复设置")) { _, which ->
+                when (which) {
+                    0 -> exportSettings(activity)
+                    1 -> importSettings(activity)
+                }
+            }
+            .setNegativeButton(activity.getString(android.R.string.cancel), null)
+            .create()
+        alert.show()
+        fixAlertDialogWidth(alert)
+    }
+
+    private fun exportSettings(activity: Activity) {
+        sResultHandlers[REQUEST_EXPORT_SETTINGS] = { data ->
+            val uri = data?.data
+            if (uri == null) {
+                showTbToast("未选择文件", TbToast.LENGTH_SHORT)
+            } else {
+                try {
+                    val json = SettingsBackup.buildBackupJson(getAll())
+                    val stream = activity.contentResolver.openOutputStream(uri, "w")
+                        ?: throw IOException("打开导出文件失败")
+                    stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    Logger.log("设置已导出: ${SettingsBackup.snapshotCount()} 项")
+                    showTbToast("已导出 ${SettingsBackup.snapshotCount()} 项设置", TbToast.LENGTH_SHORT)
+                } catch (tr: Throwable) {
+                    Logger.log("设置导出失败")
+                    Logger.log(tr)
+                    showTbToast("导出失败: ${tr.message}", TbToast.LENGTH_SHORT)
+                }
+            }
+        }
+        try {
+            activity.startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/json"
+                    // TS + 时间戳(到分钟): 多次导出天然不重名, 按名可辨先后
+                    putExtra(Intent.EXTRA_TITLE, "TS_${backupFileStamp()}.json")
+                },
+                REQUEST_EXPORT_SETTINGS
+            )
+        } catch (tr: Throwable) {
+            sResultHandlers.remove(REQUEST_EXPORT_SETTINGS)
+            Logger.log("打开文件选择器失败")
+            Logger.log(tr)
+            showTbToast("无法打开文件管理器", TbToast.LENGTH_SHORT)
+        }
+    }
+
+    // 恢复: 选文件 → 解析校验 → 确认弹窗(展示备份元信息) → 整体替换偏好。
+    // 只改 TS_preferences: hooker 的注册状态在启动时确定, 需重启贴吧才完整生效
+    private fun importSettings(activity: Activity) {
+        sResultHandlers[REQUEST_IMPORT_SETTINGS] = { data ->
+            val uri = data?.data
+            if (uri == null) {
+                showTbToast("未选择文件", TbToast.LENGTH_SHORT)
+            } else {
+                try {
+                    val backup = readBackupFile(activity, uri)
+                    showRestoreConfirmDialog(activity, backup) {
+                        SettingsBackup.restore(backup.entries)
+                        Logger.log("设置恢复完成: ${backup.entries.size} 项, 重启贴吧后生效")
+                        showTbToast("恢复成功(共 ${backup.entries.size} 项)，重启贴吧后生效", TbToast.LENGTH_LONG)
+                    }
+                } catch (tr: IllegalArgumentException) {
+                    // 预期内的文件内容问题: 提示本身即排查结论, 无需日志
+                    showTbToast(tr.message, TbToast.LENGTH_SHORT)
+                } catch (tr: Throwable) {
+                    Logger.log("设置恢复失败")
+                    Logger.log(tr)
+                    showTbToast("恢复失败: ${tr.message}", TbToast.LENGTH_SHORT)
+                }
+            }
+        }
+        try {
+            activity.startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    // 文件提供器对 .json 的 MIME 上报不统一(application/octet-stream
+                    // 常见), 不按 MIME 过滤, 内容合法性由解析校验兜住
+                    type = "*/*"
+                },
+                REQUEST_IMPORT_SETTINGS
+            )
+        } catch (tr: Throwable) {
+            sResultHandlers.remove(REQUEST_IMPORT_SETTINGS)
+            Logger.log("打开文件选择器失败")
+            Logger.log(tr)
+            showTbToast("无法打开文件管理器", TbToast.LENGTH_SHORT)
+        }
+    }
+
+    // 有界读取: 按字节上限截断, 误选大文件时不整读进内存
+    private fun readBackupFile(activity: Activity, uri: Uri): SettingsBackup.BackupData {
+        val stream = activity.contentResolver.openInputStream(uri)
+            ?: throw IOException("无法读取所选文件")
+        stream.use { input ->
+            val buffer = ByteArrayOutputStream()
+            val chunk = ByteArray(64 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(chunk)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_BACKUP_BYTES) {
+                    throw IllegalArgumentException("文件过大，不是有效的设置备份")
+                }
+                buffer.write(chunk, 0, read)
+            }
+            return SettingsBackup.parseBackup(String(buffer.toByteArray(), Charsets.UTF_8))
+        }
+    }
+
+    private fun showRestoreConfirmDialog(
+        activity: Activity,
+        backup: SettingsBackup.BackupData,
+        onConfirmed: () -> Unit
+    ) {
+        val message = buildString {
+            append("备份时间：").append(backup.exportTime.ifEmpty { "未知" }).append('\n')
+            append("备份模块版本：").append(backup.moduleVersion.ifEmpty { "未知" }).append('\n')
+            append("设置项：").append(backup.entries.size).append(" 项\n\n")
+            append("恢复将覆盖当前全部设置（运行日志目录等设备信息保留），恢复后需重启贴吧生效。")
+        }
+        val alert = AlertDialog.Builder(activity, getDialogTheme(getContext()))
+            .setTitle("恢复设置")
+            .setMessage(message)
+            .setNegativeButton(activity.getString(android.R.string.cancel), null)
+            .setPositiveButton(activity.getString(android.R.string.ok)) { _, _ -> onConfirmed() }
+            .create()
+        alert.show()
+        fixAlertDialogWidth(alert)
+    }
+
+    // 备份文件名时间戳(到分钟): 同名文档由 SAF 自动加 "(1)" 后缀兜底
+    private fun backupFileStamp(): String =
+        SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(Date())
 
     private fun startRootPreferenceActivity(activity: Activity) {
         if (!getIsEULAAccepted()) {
@@ -407,7 +564,9 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         // (Java 层 CrashLogHandler 只覆盖未捕获异常, 覆盖不了信号类崩溃)。
         // 入口放在"运行日志"行标题与开关之间的空白区, 读尾部经 SAF 分享导出,
         // 与日志开关状态无关(崩溃证据不应受记录开关约束, 与 logSync 豁免同理)
-        addExportNativeLogButton(activity, logSwitch)
+        addInlineRowButton(activity, logSwitch.switchButton, "导出崩溃日志") {
+            exportNativeLog()
+        }
 
         // 低配模式: 关闭状态点击弹出配置弹窗(与"自定义评论图标"同款)自定义各子项,
         // 开启状态点击直接关闭; 主键状态 = 任一子项开启, 由弹窗保存时统一落盘;
@@ -436,9 +595,15 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             launchProxyPage(activity, SIMPLIFY_MENU)
         })
 
-        preferenceLayout.addView(createButton(EXTEND_MENU, null, true) { _ ->
+        // 扩展功能行右侧内嵌"TS设置导出/恢复"入口(与运行日志行的"导出崩溃日志"
+        // 同款行内文字入口): 备份/恢复属设置级操作, 主页直达, 不再深埋子页
+        val extendButton = createButton(EXTEND_MENU, null, true) { _ ->
             launchProxyPage(activity, EXTEND_MENU)
-        })
+        }
+        addInlineRowButton(activity, extendButton, "TS设置导出/恢复") {
+            showBackupDialog(activity)
+        }
+        preferenceLayout.addView(extendButton)
 
         preferenceLayout.addView(createButton("Git仓库", null, true) { _ ->
             try {
@@ -456,7 +621,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             try {
                 activity.startActivity(Intent().apply {
                     setAction("android.intent.action.VIEW")
-                    setData(Uri.parse("https://t.me/+hA4cxr3IA6NhYWI1"))
+                    setData(Uri.parse("https://t.me/+bTqV6wsQMgYyNWJl"))
                 })
             } catch (tr: Throwable) {
                 // 无浏览器等场景降级提示, 不击穿点击监听
@@ -687,8 +852,15 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         const val TRACE: String = "痕迹"
         private const val PROXY_ACTIVITY = "com.baidu.tieba.setting.forbiddenforum.ForbiddenForumActivity"
         private const val REQUEST_LOG_DIR = 5141
+        private const val REQUEST_EXPORT_SETTINGS = 5142
+        private const val REQUEST_IMPORT_SETTINGS = 5143
 
-        // 日志目录选择器的待处理回调, 结果从 onActivityResult hook 派发
-        private var sLogDirHandler: ((Intent?) -> Unit)? = null
+        // 设置备份文件读取的字节上限: 正常备份仅数 KB, 上限只为拦住"误选任意
+        // 大文件"场景整读进内存
+        private const val MAX_BACKUP_BYTES = 4L * 1024 * 1024
+
+        // SAF 选择器的待处理回调(日志目录/设置导出/设置恢复共用), onActivityResult
+        // hook 按请求码派发并消费; 页面销毁时清空, 选择器不返回时不残留对页面的引用
+        private val sResultHandlers = HashMap<Int, (Intent?) -> Unit>()
     }
 }

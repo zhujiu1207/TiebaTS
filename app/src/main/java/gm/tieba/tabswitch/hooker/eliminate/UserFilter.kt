@@ -38,6 +38,13 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
     }
 
     override fun hook() {
+        // 注册映射缓存失效监听: SP 内部弱引用持有监听器, companion 属性强引用
+        // 防 GC 后缓存永不失效(与 CommentToolbar 同款)
+        try {
+            gm.tieba.tabswitch.dao.Preferences.registerOnSharedPreferenceChangeListener(sMapPrefsListener)
+        } catch (ignored: Throwable) {
+        }
+
         // 逐点隔离: 单个 proto Builder 类缺失(版本漂移)只损失该入口,
         // 不让其余钩点一并失效(与 Purge 的 hookSafely 范式一致)
         fun hookSafely(tag: String, register: () -> Unit) {
@@ -218,6 +225,24 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
 
         @Volatile
         private var sLoaded = false
+
+        // 映射键被外部改写(设置恢复: 跨设备迁移会带入备份里的映射)时进程内缓存必须
+        // 作废——putMappingInto 以内存表为准整体写回持久层, 不作废会让恢复后的首次
+        // 收割用恢复前的旧表覆写刚写入的 prefs, 备份里的映射数据静默永久丢失。
+        // 失效由偏好变更监听驱动(CommentToolbar 的 config 缓存同款范式): 自身写回
+        // (putMappingInto)也会触发本监听, 重读即刚写内容幂等无害, 收割写频度极低
+        // (仅新标识首次入表), 重解析开销可忽略。失效窗口内查不到映射按"宁漏过不误删"
+        // fail-open。其他进程的 SP 变更本就不可见, 与"重启贴吧后生效"整体语义一致
+        private val sMapPrefsListener =
+            android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == MAP_KEY || key == NAME_MAP_KEY) {
+                    synchronized(sIdMap) {
+                        sIdMap.clear()
+                        sNameMap.clear()
+                        sLoaded = false
+                    }
+                }
+            }
 
         private fun parseMapInto(target: ConcurrentHashMap<String, String>, raw: String?) {
             raw?.takeIf { it.isNotEmpty() }?.split(MAP_SECTION)?.forEach { pair ->

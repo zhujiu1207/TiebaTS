@@ -47,6 +47,28 @@ object Preferences {
 
     fun getStringSet(key: String): Set<String> = sTsPreferences.getStringSet(key, emptySet()) ?: emptySet()
 
+    // 设置备份恢复专用(SettingsBackup.restore): 单事务把 TS_preferences 整体替换
+    // 为备份快照——先清(preserveKeys 除外)再写, "恢复=回到备份时刻的完整快照",
+    // 备份中不存在的设置项随清除回退默认值。preserveKeys 传设备本地键(日志目录/
+    // 文件 uri): SAF 授权跨设备本就不可迁移, 保留现值让当前设备日志原样可用
+    fun restoreAll(entries: Map<String, Any>, preserveKeys: Set<String>) {
+        val editor = sTsPreferences.edit()
+        for (key in sTsPreferences.all.keys) {
+            if (key !in preserveKeys) editor.remove(key)
+        }
+        for ((key, value) in entries) {
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is String -> editor.putString(key, value)
+                is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                is Long -> editor.putLong(key, value)
+                is Int -> editor.putInt(key, value)
+                is Float -> editor.putFloat(key, value)
+            }
+        }
+        editor.apply()
+    }
+
     // Config 通用读写: DeobfuscationHelper 的反混淆状态键(deobfs_version/
     // deobfs_fail_count/deobfs_module_id/deobfs_last_run 等)此前逐方法直开
     // TS_config, 收敛为 DAO 单点。int 写入统一 commit: 反混淆计数/版本标记

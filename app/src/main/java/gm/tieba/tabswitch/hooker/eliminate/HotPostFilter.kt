@@ -230,7 +230,11 @@ class HotPostFilter : XposedContext(), IHooker {
         // 判定), 每次 String 字段全扫 + 逐值 URI 构造是 O(字段数) 反射; 判定结果
         // 对同一对象在一代内恒定(只读), 含 false 负结果一并缓存
         val memo = sSchemaMemo.get()!!.also { it.maybeReset(Fs9Api.currentPassGeneration()) }
-        memo.results.containsKey(obj)?.let { return it }
+        // get 返回 Boolean?(未命中为 null): containsKey 恒返回非 null Boolean,
+        // 用它走 ?.let 会在命中与否的两种情况下都提前 return——检测与负缓存
+        // 写入(下方 241 行)整体不可达, 判定恒为 false, 热点贴屏蔽静默失效
+        // (2026-11-29 编译零警告门发现, 该形态随 v5.3.1 的 memo 引入)
+        memo.results[obj]?.let { return it }
         val result = runCatching {
             for (field in resolveStringFields(obj.javaClass)) {
                 val value = field.get(obj) as? String ?: continue

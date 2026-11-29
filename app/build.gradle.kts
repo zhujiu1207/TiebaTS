@@ -31,7 +31,7 @@ android {
         minSdk = 28
         targetSdk = targetSdkVersion
         versionCode = commitCount
-        versionName = "5.3.1"
+        versionName = "5.3.2"
         if (versionName!!.contains("alpha") || versionName!!.contains("beta")) {
             versionNameSuffix = ".$commitCountSinceLatestTag"
         }
@@ -179,6 +179,10 @@ dependencies {
     // bridge 层类型签名引用 libxposed API(主代码 compileOnly),
     // 单测加载这些类时需要 api 在测试类路径上可解析
     testImplementation("io.github.libxposed:api:102.0.0")
+    // 设置备份(SettingsBackup)用框架 org.json: JVM 单测的 android.jar 里是抛
+    // "not mocked" 的桩, 需要真实现才能在 JVM 上跑 JSON 互转测试(依赖在测试
+    // 类路径上先于 mockable jar, 覆盖桩实现)
+    testImplementation("org.json:json:20240303")
 }
 
 // 任务级进程执行用 ProcessBuilder: Project.exec 在 Gradle 9 已移除,
