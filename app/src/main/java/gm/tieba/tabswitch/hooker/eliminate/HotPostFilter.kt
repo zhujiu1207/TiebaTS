@@ -4,7 +4,6 @@ import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
 import gm.tieba.tabswitch.util.Logger
 import java.lang.reflect.Field
-import java.lang.reflect.Modifier
 
 // 屏蔽首页热点, 移植自 ForbidAd4TieBa 的"屏蔽热点"(custom_post_filter.hot):
 // 屏蔽推荐信息组件、实时热点和热门话题卡片。
@@ -194,31 +193,9 @@ class HotPostFilter : XposedContext(), IHooker {
 
     // 载荷/内层卡类的 String 字段缓存(含继承, 剔除静态): 跳转 schema 存在
     // 卡数据类的 final String 字段上(有专用 getter), 不在参数 Map 内,
-    // 故直接对字段值做路由判定; 每类只解析一次
-    private val schemaFields = java.util.concurrent.ConcurrentHashMap<Class<*>, List<Field>>(16)
-
-    private fun resolveStringFields(clazz: Class<*>): List<Field> {
-        // computeIfAbsent: ConcurrentHashMap 本身并发安全, 无需外层 synchronized
-        // (此前"CHM + 手写锁"双保险, 白付锁开销); 并发首调最多重复解析一次, 幂等
-        return schemaFields.computeIfAbsent(clazz) { c ->
-            val out = ArrayList<Field>(8)
-            var current: Class<*>? = c
-            while (current != null && current != Any::class.java) {
-                for (field in current.declaredFields) {
-                    if (Modifier.isStatic(field.modifiers)) continue
-                    if (field.type != String::class.java) continue
-                    try {
-                        field.isAccessible = true
-                    } catch (ignored: Throwable) {
-                        continue
-                    }
-                    out.add(field)
-                }
-                current = current.superclass
-            }
-            out
-        }
-    }
+    // 故直接对字段值做路由判定; 每类只解析一次(共享缓存见 Fs9Api.resolveStringFields)
+    private fun resolveStringFields(clazz: Class<*>): List<Field> =
+        Fs9Api.resolveStringFields(clazz)
 
     // 对象任一 String 字段值命中热点话题路由即true; 字段反射仅在对未知卡类
     // 首次解析后有缓存的少量 Field.get, isHotTopicRoute 精确匹配 naTopicDetail

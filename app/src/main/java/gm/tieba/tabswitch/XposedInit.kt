@@ -62,6 +62,8 @@ import gm.tieba.tabswitch.hooker.eliminate.FragmentTab
 import gm.tieba.tabswitch.hooker.eliminate.FrsPageFilter
 import gm.tieba.tabswitch.hooker.eliminate.HomeSearchIcon
 import gm.tieba.tabswitch.hooker.eliminate.HomeFeedFilter
+import gm.tieba.tabswitch.hooker.eliminate.LotteryPostFilter
+import gm.tieba.tabswitch.hooker.eliminate.VotingPostFilter
 import gm.tieba.tabswitch.hooker.eliminate.BountyPostFilter
 import gm.tieba.tabswitch.hooker.eliminate.GamePromoPostFilter
 import gm.tieba.tabswitch.hooker.eliminate.ScorePostFilter
@@ -478,6 +480,8 @@ class XposedInit : XposedContext() {
                 ::OneKeyLottery,
                 ::PurgeVideo,
                 ::HomeFeedFilter,
+                ::VotingPostFilter,
+                ::LotteryPostFilter,
                 ::HotPostFilter,
                 ::LivePostFilter,
                 ::BountyPostFilter,

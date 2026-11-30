@@ -254,6 +254,53 @@ object Fs9Api : XposedContext() {
         return out
     }
 
+    // 类的全部 String 实例字段(含继承), 按类缓存。跳转 schema/标签文案等
+    // 都存在数据类 final String 字段上(有专用 getter 但名字随版本轮换),
+    // 按字段值判定可免疫 getter 名漂移(HotPostFilter 同型实现收编)
+    private val elementStringFields = java.util.concurrent.ConcurrentHashMap<Class<*>, List<Field>>(16)
+
+    fun resolveStringFields(clazz: Class<*>): List<Field> {
+        elementStringFields[clazz]?.let { return it }
+        val out = ArrayList<Field>(4)
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            for (field in current.declaredFields) {
+                if (Modifier.isStatic(field.modifiers)) continue
+                if (field.type != String::class.java) continue
+                field.isAccessible = true
+                out.add(field)
+            }
+            current = current.superclass
+        }
+        elementStringFields[clazz] = out
+        return out
+    }
+
+    // 类的全部非基本数据对象实例字段(含继承), 按类缓存; String/Map/List 及
+    // 基本类型排除——调用方用于一层嵌套深入, 容器类型自会被各自的 resolve* 遍历
+    private val elementObjectFields = java.util.concurrent.ConcurrentHashMap<Class<*>, List<Field>>(16)
+
+    fun resolveObjectFields(clazz: Class<*>): List<Field> {
+        elementObjectFields[clazz]?.let { return it }
+        val out = ArrayList<Field>(2)
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            for (field in current.declaredFields) {
+                if (Modifier.isStatic(field.modifiers)) continue
+                val type = field.type
+                if (type.isPrimitive) continue
+                if (type == String::class.java) continue
+                if (Map::class.java.isAssignableFrom(type)) continue
+                if (List::class.java.isAssignableFrom(type)) continue
+                field.isAccessible = true
+                out.add(field)
+            }
+            current = current.superclass
+        }
+        elementObjectFields[clazz] = out
+        return out
+    }
+
     // 合成卡载荷内的内层卡是否含给定模板键(Goods/Score 同构实现收编)
     fun payloadHasKey(payload: Any, keys: Set<String>): Boolean {
         for (field in resolveListFields(payload.javaClass)) {
