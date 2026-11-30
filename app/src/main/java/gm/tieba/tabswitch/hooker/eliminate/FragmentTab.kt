@@ -476,6 +476,65 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                     }
                 }
 
+                // 开屏遮罩揭示兜底(2026-11-30, 修复"最近任务移除后重进卡启动界面"):
+                // 移除首页 delegate 后, 宿主在暖进程重建 MainTab(同进程第二遍
+                // onCreate)时, content 第二子位那块由布局工厂动态构建的全屏开屏遮罩
+                // (FrameLayout, clickable=true, 背景=品牌闪屏图)的揭示动作不再发生。
+                // 健康时序(诊断快照实证): 该遮罩在第二遍创建的 +500ms 内已被宿主置
+                // GONE+清背景; 移除首页后它永远停在 vis=0+bg=闪屏图, 盖住全部内容并
+                // 以其 clickable 吃掉一切触摸(此时宿主输入闸 N 仍为 true, 输入失效
+                // 纯因遮罩拦截), 表现即"卡在启动界面"。修复 = 第二遍及以后的 MainTab
+                // onResume 后 600ms/2s 两次扫描 content 直系子节点, 发现"可见+clickable+
+                // 带背景"的 FrameLayout(即卡住的遮罩)时强制 GONE+清背景。定位按形态而
+                // 非资源 id(布局为工厂动态构建、id 混淆轮换不可依赖); 首遍创建(冷启)
+                // 不触发, 冷启遮罩的自然揭示(+500ms~+3s 之间, 快照实证)不受影响; 宿主
+                // 已正常揭示时扫描空转 no-op; 每次前台 resume 空跑一次两次子节点遍历,
+                // 顺带自愈"冻结后短暂回桌面再回来"的场景。
+                runCatching {
+                    hookBeforeMethod(
+                        "com.baidu.tieba.tblauncher.MainTabActivity",
+                        "onCreate", android.os.Bundle::class.java
+                    ) { _ -> mainTabCreateCount.incrementAndGet() }
+                    hookAfterMethod(
+                        "com.baidu.tieba.tblauncher.MainTabActivity", "onResume"
+                    ) { param ->
+                        val act = param.thisObject as? android.app.Activity ?: return@hookAfterMethod
+                        if (mainTabCreateCount.get() < 2) {
+                            return@hookAfterMethod
+                        }
+                        val actRef = java.lang.ref.WeakReference(act)
+                        listOf(600L, 2000L).forEach { delay ->
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                runCatching {
+                                    val a = actRef.get() ?: return@postDelayed
+                                    if (a.isFinishing || a.isDestroyed) return@postDelayed
+                                    val content = a.findViewById<android.view.ViewGroup>(
+                                        android.R.id.content
+                                    ) ?: return@postDelayed
+                                    for (i in 0 until content.childCount) {
+                                        val child = content.getChildAt(i)
+                                        if (child is android.widget.FrameLayout &&
+                                            child.visibility == android.view.View.VISIBLE &&
+                                            child.isClickable && child.background != null
+                                        ) {
+                                            child.setVisibility(android.view.View.GONE)
+                                            child.setBackground(null)
+                                            logBoth(
+                                                "FragmentTab: 开屏遮罩揭示兜底命中(第" +
+                                                    mainTabCreateCount.get() + "遍create, +" + delay + "ms)"
+                                            )
+                                        }
+                                    }
+                                }.onFailure {
+                                    logBoth("FragmentTab: 开屏遮罩揭示兜底扫描失败 -- ${it.javaClass.simpleName}")
+                                }
+                            }, delay)
+                        }
+                    }
+                }.onFailure {
+                    logBoth("FragmentTab: 开屏遮罩揭示兜底注册失败 -- $it")
+                }
+
                 // 中央发帖槽位纠位: 宿主 z() 把槽位固定插在 child index 2
                 // (getFragmentTabWidget().g(gVar, 2), 22.11/22.12/22.13 一致且为全树唯一
                 // 调用点), 语义是"列表前两位 delegate 之后"。原生 4 delegate 时 index 2
@@ -606,6 +665,10 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
     // IMSDK 前置初始化的一次性标记(进程级): L() 每次底栏重建都执行, 只在第一次触发
     // p(); p() 自身幂等, 双保险防重复 post
     private var sImsdkKicked = false
+
+    // 进程内 MainTab 创建计数(onCreate before 递增): ≥2 即暖进程重建(卡启动界面的
+    // 触发场景), 开屏遮罩揭示兜底据此跳过冷启首遍
+    private val mainTabCreateCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     // 悬浮蓝"+"视图字段对(h=TBLottieAnimationView 静态图/i=TbImageView 动态图标)的
     // 反射解析缓存: 三版本控制器字段名一致(22.11=m2f/22.12=m7f/22.13=u9f 均为

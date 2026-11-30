@@ -235,6 +235,14 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                 // 故锚定广告请求任务体内的槽位 id 字符串, 将整个请求方法 no-op:
                 // 广告请求不再发出, 控制器 d==null 后所有展示入口自然走不展示分支;
                 // 22.12 中该字符串唯一命中内层 AsyncTask 的 void doInBackground, 替换安全
+                // 22.15 修复(2026-11-30, "划掉重进卡启动界面"根因): 裸 no-op 会打破
+                // 宿主插屏流程的回调契约 —— ogf.f 在 pcc.B() 返回 true 时等待
+                // pcc.e 回调收尾(a()=失败/b()=视图就绪, 二者必达其一), doInBackground
+                // 被替换为立即返回后任务"成功完成"却不发任何回调, 等待方(启动转场)
+                // 永远收不到终态 → WMS 转场卡死("Unable to start animation, surface
+                // is null"), starting window 永驻。修复 = 跳过请求体的同时合成"请求失败"
+                // 终态回调(与宿主真实失败路径 ogf$a.a → callback(false) 同一消费点),
+                // 流程必然收尾、必然走不展示分支, 广告屏蔽语义不变
                 "1638177515997" -> {
                     // 22.12 的 doInBackground 为无参 void, 按名精确替换即可;
                     // 22.11 该方法带 AsyncTask 泛型参数(按名#exact 匹配抛
@@ -246,10 +254,39 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                         logBoth("Purge: 插屏广告请求拦截失败 -- $clazz#$method 无可匹配方法")
                     } else {
                         targets.forEach { md ->
-                            runCatching { hookReplaceMethod(md) { null } }
-                                .onFailure { logBoth("Purge: 插屏广告请求拦截失败 -- ${md.name}${md.parameterTypes.contentToString()} -- $it") }
+                            runCatching {
+                                hookReplaceMethod(md) { param ->
+                                    // pcc$d.a = 外层 pcc 实例(synthetic), pcc.i = 流程回调
+                                    // (pcc.e); 失败终态 = i.a()。后台线程触发, 回调实现会
+                                    // 推进 de6 对话框管线(主线程语义), 切主线程投递
+                                    runCatching {
+                                        val holder = XposedHelpers.getObjectField(param.thisObject, "a")
+                                        val listener = holder?.let {
+                                            XposedHelpers.getObjectField(it, "i")
+                                        }
+                                        if (listener != null) {
+                                            runOnUiThread {
+                                                runCatching {
+                                                    XposedHelpers.callMethod(listener, "a")
+                                                }.onFailure {
+                                                    logBoth("Purge: 插屏失败回调执行异常 -- ${it.javaClass.simpleName}")
+                                                }
+                                            }
+                                        } else {
+                                            // 无监听者 = 无人等待回调(早于 B 登记即被替换),
+                                            // 直接返回与旧裸 no-op 等价, 无悬空面
+                                            logBoth("Purge: 插屏请求拦截(无回调登记, 直接跳过)")
+                                        }
+                                    }.onFailure {
+                                        logBoth("Purge: 插屏回调定位失败 -- ${it.javaClass.simpleName}")
+                                    }
+                                    null
+                                    }
+                            }.onFailure {
+                                logBoth("Purge: 插屏广告请求拦截失败 -- ${md.name}${md.parameterTypes.contentToString()} -- $it")
+                            }
                         }
-                        Logger.log("[插屏诊断] 请求层 no-op: $clazz#$method x${targets.size}" +
+                        Logger.log("[插屏诊断] 请求层 no-op+失败终态: $clazz#$method x${targets.size}" +
                             targets.joinToString(",", "(", ")") { it.parameterTypes.contentToString() })
                     }
                 }
@@ -286,15 +323,29 @@ class Purge : XposedContext(), IHooker, Obfuscated {
             )
         }
 
-        // 热启动闪屏
-        hookSafely("热启动闪屏-TbSingleton") {
-            hookReplaceMethod("com.baidu.tbadk.TbSingleton", "isPushLaunch4SplashAd") { true }
-        }
-        hookSafely("热启动闪屏-UbsABTest") {
-            hookReplaceMethod("com.baidu.tbadk.abtest.UbsABTestHelper", "isPushLaunchWithoutSplashAdA") { true }
-        }
+        // 热启动闪屏广告关闭已收敛到 SplashForbidAdHelperKt.b() 恒 true(PurgeAdStrategy),
+        // 它单独覆盖全部三条路径: os7.h:154 的 "!b() && ..." 第一项短路(Logo 页无广告
+        // 直接 finish)、MainTab onCreate:1585 跳过 r1(no_request)、2158 走 FLUSHING。
+        //
+        // 此前这里还把 TbSingleton.isPushLaunch4SplashAd() 与 UbsABTestHelper
+        // .isPushLaunchWithoutSplashAdA() 恒替换为 true(上游遗产)。该组合在宿主语义
+        // 里是"本次启动来自 push 且命中免开屏 AB 组"的**启动来源判定**, 22.15 有三个
+        // 消费点(os7.h:154 / sr7.r():528 热启决策 / MainTab r1:2155), 且 sr7.e()(切
+        // 后台)会把 isPushLaunch4SplashAd 字段写回 false——getter 恒 true 使宿主状态
+        // 机拿到与自身字段相反的伪造判定。冷启路径三消费点全部落在"跳过广告"分支上
+        // 无害, 但最近任务划掉后进程存活的设备(用户真机 Android 14/22.15.1.1, 2026-11-29
+        // 反馈卡启动界面)上, 复用暖进程重建 MainTabActivity 的第二次启动会再次经过这条
+        // 被伪造的决策链——暖复用路径上模块唯一改写热启决策链的就是这组钩子(该场景
+        // 模块日志零输出, 冷启会话均正常, 排除其余启动期钩点)。移除伪造后热启决策回到
+        // 宿主自身频控(g()/h()), 广告仍被 b() 拦下, 热启 Logo 页若被频控拉起也立即
+        // finish(无广告), 与宿主自家 disable_all_ad 路径一致。
+        // (2026-11-30 终局: 本组移除并未消除卡启动界面, 真因是隐藏首页链的全屏开屏
+        // 遮罩揭示缺失, 修复见 FragmentTab.kt 揭示兜底; 本组移除仍保留——伪造启动
+        // 来源判定本身错误, 且 22.15 上 b() 单点已覆盖全部去广告路径。)
 
-        // Fix bugs related to isPushLaunch4SplashAd
+        // Fix bugs related to isPushLaunch4SplashAd: 上述伪造移除后, r1 仍因 b() 恒 true
+        // 被跳过(onCreate:1585 走 no_request 分支), IS_MAIN_TAB_SPLASH_SHOW 不会经
+        // r1:2152 置位; 此处 onCreate 后兜底清位, 防其它未知写入方残留 true
         hookSafely("MainTab闪屏标记") {
             hookAfterMethodPriority(
                 MAIN_TAB_ACTIVITY,
