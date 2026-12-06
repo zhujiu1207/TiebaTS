@@ -639,9 +639,13 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         val preferenceLayout = PreferenceLayout(activity)
         preferenceLayout.addView(SwitchButtonHolder(activity, "净化进吧", "purge_enter", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "净化我的", "purge_my", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "折叠吧内置顶区", "fold_top_card_view", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "只推荐已关注的吧", "follow_filter", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏吧页面签到弹窗", "hide_sign_popup", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏首页", "home_recommend", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏进吧", "enter_forum", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏发帖", "write_thread", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏消息", "im_message", SwitchButtonHolder.TYPE_SWITCH))
+        // 图片查看器底部「✨AI加料」跳转胶囊, 见 HideAiCard
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏AI加料", "hide_ai_card", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏侧边栏", "hide_sidebar", SwitchButtonHolder.TYPE_SWITCH))
         // 自定义隐藏顶部Tab: 直播/有料/关注/三角洲/S16 等 tab 名称随宿主热更新轮换,
         // 不再逐个硬编码开关(原 hide_live/hide_material/hide_follow/hide_delta/hide_s16
         // 已迁移合并); 关闭状态点击弹窗实时列出当前Tab栏条目勾选隐藏, 开启状态直接关闭;
@@ -661,21 +665,19 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         }
         preferenceLayout.addView(homeTopTabSwitch)
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏游戏手柄", "hide_gamepad", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏侧边栏", "hide_sidebar", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "首页搜索栏固定为放大镜", "home_search_icon", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏消息页群聊横幅", "purge_chat_float", SwitchButtonHolder.TYPE_SWITCH))
-        // 图片查看器底部「✨AI加料」跳转胶囊, 见 HideAiCard
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏AI加料", "hide_ai_card", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏首页", "home_recommend", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏进吧", "enter_forum", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏发帖", "write_thread", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏消息", "im_message", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏吧页面签到弹窗", "hide_sign_popup", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "折叠吧内置顶区", "fold_top_card_view", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "只推荐已关注的吧", "follow_filter", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "首页搜索栏固定为放大镜", "home_search_icon", SwitchButtonHolder.TYPE_SWITCH))
 
         return preferenceLayout
     }
 
     private fun createExtendMenuPreference(activity: Activity): LinearLayout {
         val preferenceLayout = PreferenceLayout(activity)
+
+        preferenceLayout.addView(SwitchButtonHolder(activity, "一键抽奖", "one_key_lottery", SwitchButtonHolder.TYPE_SWITCH))
 
         val autoSign = SwitchButtonHolder(activity, "自动签到", "auto_sign", SwitchButtonHolder.TYPE_SWITCH)
         autoSign.setOnButtonClickListener { _ ->
@@ -728,23 +730,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         }
         preferenceLayout.addView(autoOpenSign)
 
-        // 自定义评论图标: 打开开关先弹配置弹窗, 保存后才开启并生效
-        val commentToolbar = SwitchButtonHolder(activity, "自定义评论图标", "comment_toolbar", SwitchButtonHolder.TYPE_SWITCH)
-        commentToolbar.setOnButtonClickListener { _ ->
-            if (!getBoolean("comment_toolbar")) {
-                CommentToolbar.showConfigDialog(activity) {
-                    commentToolbar.turnSafely(true)
-                }
-            } else {
-                commentToolbar.turnSafely()
-            }
-        }
-        preferenceLayout.addView(commentToolbar)
-
-        preferenceLayout.addView(SwitchButtonHolder(activity, "消息起始页面改为通知", "msg_center_tab", SwitchButtonHolder.TYPE_SWITCH))
-
-        preferenceLayout.addView(SwitchButtonHolder(activity, "吧内页面默认最新", "frs_tab", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "一键抽奖", "one_key_lottery", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏小红点", "red_tip", SwitchButtonHolder.TYPE_SWITCH))
 
         val originSrcOnlyWifiButton = SwitchButtonHolder(activity, "自动查看原图仅WiFi下生效", "origin_src_only_wifi", SwitchButtonHolder.TYPE_SWITCH)
         val originSrcButton = SwitchButtonHolder(activity, "自动查看原图", "origin_src", SwitchButtonHolder.TYPE_SWITCH)
@@ -775,16 +761,32 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         }
         preferenceLayout.addView(threadSnapshot)
 
-        preferenceLayout.addView(SwitchButtonHolder(activity, "浏览历史增加搜索", "history_cache", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "长按下载保存全部图片", "save_images", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "楼中楼时间排序更改", "sub_pb_latest_sort", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "弹窗自由复制", "select_clipboard", SwitchButtonHolder.TYPE_SWITCH))
 
-        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏小红点", "red_tip", SwitchButtonHolder.TYPE_SWITCH))
+        // 自定义评论图标: 打开开关先弹配置弹窗, 保存后才开启并生效
+        val commentToolbar = SwitchButtonHolder(activity, "自定义评论图标", "comment_toolbar", SwitchButtonHolder.TYPE_SWITCH)
+        commentToolbar.setOnButtonClickListener { _ ->
+            if (!getBoolean("comment_toolbar")) {
+                CommentToolbar.showConfigDialog(activity) {
+                    commentToolbar.turnSafely(true)
+                }
+            } else {
+                commentToolbar.turnSafely()
+            }
+        }
+        preferenceLayout.addView(commentToolbar)
+
+        preferenceLayout.addView(SwitchButtonHolder(activity, "浏览历史增加搜索", "history_cache", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "吧内页面默认最新", "frs_tab", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "楼中楼时间排序更改", "sub_pb_latest_sort", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "消息起始页面改为通知", "msg_center_tab", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "长按下载保存全部图片", "save_images", SwitchButtonHolder.TYPE_SWITCH))
+
         preferenceLayout.addView(SwitchButtonHolder(activity, "禁用更新提示", "remove_update", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "禁用帖子手势", "forbid_gesture", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "禁止检测通知开启状态", "notification_detect", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "禁止云端热更新", "freeze_hot_update", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "禁止首页自动刷新", "auto_refresh", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "禁止检测通知开启状态", "notification_detect", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(createButton(TRACE, "希望有一天不再需要贴吧TS", true) { _ ->
             launchProxyPage(activity, TRACE)
         })
@@ -805,6 +807,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
 
     private fun createBlockMenuPreference(activity: Activity): LinearLayout {
         val preferenceLayout = PreferenceLayout(activity)
+        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽小卖部", "retail_store", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页视频贴", "purge_video", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页求助贴", "purge_help_post", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页回复贴", "purge_reply_post", SwitchButtonHolder.TYPE_SWITCH))
@@ -816,7 +819,6 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页打分贴", "purge_score_post", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页游戏推广贴", "purge_game_promo_post", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽热点与热点TOP", "purge_hot_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽小卖部", "retail_store", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽可能感兴趣的吧", "purge_recommend_forum", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽邀您回答与吧广播", "msg_center_purge", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽帖子内吧友在讨论", "purge_share_chatroom", SwitchButtonHolder.TYPE_SWITCH))

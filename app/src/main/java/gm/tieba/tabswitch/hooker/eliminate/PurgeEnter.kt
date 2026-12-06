@@ -85,6 +85,11 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         val footFixScript = if (getBoolean("home_recommend")) {
             getAssetFileContent("PurgeEnterFootFix.js")
         } else null
+        // 双tab页纠正脚本(方案A, 2026-12-02): 云端下发 forum_enter_url 指向
+        // forumConcern 时进吧直接落"我的吧/吧广场"双tab页。H5 层兜底按页面
+        // 路径判定, 不受下发 URL 参数形态影响(Java 层 loadUrl 拦截因形态
+        // 不匹配失效的教训); 脚本自身按路径短路, mainPage 上零开销
+        val forumFixScript = getAssetFileContent("PurgeEnterForumFix.js")
         fun startPolling(fragment: Any) {
             mPollRunnable?.let { mHandler.removeCallbacks(it) }
             val poll = object : Runnable {
@@ -104,6 +109,7 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
                                 collectWebViews(view, webs)
                                 for (web in webs) {
                                     if (!web.isShown) continue
+                                    forumFixScript?.let { web.evaluateJavascript(it, null) }
                                     injectInto(web, purgeScript, footFixScript)
                                 }
                             }
@@ -143,6 +149,59 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
             }
         } catch (tr: Throwable) {
             logBoth("PurgeEnter: onResume 兜底注册失败 -- $tr")
+        }
+        // 双tab页 Java 层根治(2026-12-05): 宿主 schema 重写器链(hs6→n66)会把
+        // 白名单模块(hybrid-main-forumtab 等 15 个)的 H5 URL 无差别追加
+        // "/hybrid" 段(TbWebView.loadUrl 体内经 IWebViewDebug.i() 重写,
+        // 22.15=ak8/22.14=ej8/22.13=dj8/22.12=oi8/22.11=ih8 逐版轮换, 形状
+        // 同构)。/hybrid 页面按 AB 实验 22.13_forumentry_new_a 渲染双tab页
+        // (实验名自带版本号, 与"22.13 起出现/22.12 正常"吻合)。H5 层
+        // location.replace 回 mainPage 无效——再次导航仍过宿主 loadUrl 被再
+        // 追加 /hybrid, 死循环(真机实证"还是双tab"的根因)。根治: before 钩
+        // TbWebView.loadUrl(String)(类名未混淆、五版本同包同签名), 剥掉
+        // forumtab mainPage 的 /hybrid 段——宿主重写发生在同方法体内、位于
+        // 本钩点之后, before 改参可夺回; H5 层 replace 的再次导航也过本钩点,
+        // 闭环成立。只动 mainPage 的 /hybrid 段, 其它模块的 /hybrid 重写
+        // (官方语义, 离线包寻址等)不受影响。
+        try {
+            hookBeforeMethod("com.baidu.tieba.browser.TbWebView", "loadUrl", String::class.java) { param ->
+                val url = param.args[0] as? String ?: return@hookBeforeMethod
+                val idx = url.indexOf("/mo/q/hybrid-main-forumtab/mainPage/hybrid")
+                if (idx >= 0) {
+                    val fixed = url.substring(0, idx + "/mo/q/hybrid-main-forumtab/mainPage".length) +
+                        url.substring(idx + "/mo/q/hybrid-main-forumtab/mainPage/hybrid".length)
+                    param.args[0] = fixed
+                    logBoth("PurgeEnter: 双tab页根治 loadUrl 剥 /hybrid -> $fixed")
+                }
+            }
+        } catch (tr: Throwable) {
+            logBoth("PurgeEnter: TbWebView.loadUrl 双tab根治注册失败 -- $tr")
+        }
+        // 2026-12-05 真机二次实锤: 用户(hidden home, 冷启直落进吧)设备上进吧
+        // WebView 加载了 mainPage/hybrid 却全程未触发上面的单参钩点(20:55 会话
+        // 2005018 补派发完成后零模块活动, 页面双tab)——宿主存在不经过
+        // TbWebView.loadUrl(String) 的加载路径。下移一层钩 MonitorWebView(所有
+        // 宿主 WebView 的最终汇合点, extends NestedScrollingWebView extends
+        // android.webkit.WebView; 单参 loadUrl 未覆写、双参 loadUrl(String,Map)
+        // 覆写后直调 super)的双参重载, 无论入口在哪最终都过此处。单参未覆写
+        // 无法按名钩(调用的是系统 WebView.loadUrl(String)), 双参覆盖双参入口;
+        // H5 内部跳转走 shouldOverrideUrlLoading→上层再调回 loadUrl, 亦汇合。
+        try {
+            hookBeforeMethod(
+                "com.baidu.tieba.browser.webview.monitor.MonitorWebView", "loadUrl",
+                String::class.java, Map::class.java
+            ) { param ->
+                val url = param.args[0] as? String ?: return@hookBeforeMethod
+                val idx = url.indexOf("/mo/q/hybrid-main-forumtab/mainPage/hybrid")
+                if (idx >= 0) {
+                    val fixed = url.substring(0, idx + "/mo/q/hybrid-main-forumtab/mainPage".length) +
+                        url.substring(idx + "/mo/q/hybrid-main-forumtab/mainPage/hybrid".length)
+                    param.args[0] = fixed
+                    logBoth("PurgeEnter: 双tab页根治 MonitorWebView.loadUrl 剥 /hybrid -> $fixed")
+                }
+            }
+        } catch (tr: Throwable) {
+            logBoth("PurgeEnter: MonitorWebView.loadUrl 双tab根治注册失败 -- $tr")
         }
     }
 
@@ -196,5 +255,14 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         // 改写为备份列表, 服务端即可正常返回; 3. 拦截localStorage写入, 空结果不许
         // 覆盖forumTab.forumData中的非空足迹。开启隐藏首页前若从未显示过足迹
         // (无备份可取), 无法凭空补数据, 维持原样。
+        // 双tab页纠正脚本 PurgeEnterForumFix.js —— 进吧 WebView 落双tab页
+        // ("我的吧/吧广场")的两条来源路径(forumConcern 下发页 / mainPage 被
+        // 服务端追加 /hybrid 子路由, 详见该文件头注释)统一在 H5 层按页面
+        // 路径命中并 replace 回标准 mainPage。脚本按 location.pathname 判定,
+        // mainPage 上短路返回不产生任何副作用; replace 无返回栈条目, 返回
+        // 行为不变。
+        // 注入顺序: 先于净化脚本执行——净化脚本的动作选择器在双tab页上没有
+        // 匹配目标(无"一键签到"/"展开"), 先 replace 换页可让净化脚本在换页
+        // 完成后的 mainPage 上一轮就位。
     }
 }
