@@ -58,14 +58,15 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
         ) {
             // 22.12 起规则锚点("retailStore" 字符串常量)已移出 delegate 类, DexKit
             // 组合特征不再成立, 按版本硬编码兜底: delegate 为未混淆 RetailStoreFragment
-            // 的绑定类(22.12=loe, 22.13=sqe, 22.14=zse, 22.15=lue; 均含
-            // createFragmentTabStructure + "retailStore" + MainTabCommonIndicator 强转,
-            // 形态一致)。绑定前校验 createFragmentTabStructure 仍存在, 类名再漂移时
-            // 静默放弃
+            // 的绑定类(22.12=loe, 22.13=sqe, 22.14=zse, 22.15=lue, 22.15.5.0=k6f;
+            // 均含 createFragmentTabStructure + "retailStore" + MainTabCommonIndicator
+            // 强转, 形态一致, lue→k6f 方法布局同构 len=4202, 差异仅 drawable 资源 id)。绑定前校验
+            // createFragmentTabStructure 仍存在, 类名再漂移时静默放弃
             runCatching {
                 val fallback = listOf(
-                    "com.baidu.tieba.lue", "com.baidu.tieba.zse",
-                    "com.baidu.tieba.sqe", "com.baidu.tieba.loe"
+                    "com.baidu.tieba.k6f", "com.baidu.tieba.lue",
+                    "com.baidu.tieba.zse", "com.baidu.tieba.sqe",
+                    "com.baidu.tieba.loe"
                 ).firstOrNull { name ->
                     runCatching {
                         findClass(name).methods.any { it.name == "createFragmentTabStructure" }
@@ -74,7 +75,7 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                 if (fallback != null) {
                     retailStoreDelegateClass = fallback
                 } else {
-                    logBoth("FragmentTab: 22.12+ 小卖部兜底类 lue/zse/sqe/loe 形态漂移, 放弃绑定")
+                    logBoth("FragmentTab: 22.12+ 小卖部兜底类 k6f/lue/zse/sqe/loe 形态漂移, 放弃绑定")
                 }
             }.onFailure {
                 logBoth("FragmentTab: 22.12+ 小卖部兜底类不存在 -- ${it.javaClass.simpleName}")
@@ -410,11 +411,11 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                     // 本次仍可能空, 用户下拉刷新可重拉。y() 自身幂等(a 标志重置+重新
                     // 请求), 重复调用无害。
                     // 内存管理类名随版本轮换(22.11=glb/22.12=rmb/22.13=nmb/22.14=fob/
-                    // 22.15=gpb, 方法形态逐字一致: static q() + boolean z() + void y(),
-                    // 且都引用 2016008), 按列表顺序取首个通过形状校验的类——仅类存在
-                    // 不够: 22.15 的 fob 同名异义为 IM 消息转换器 abstract 类(无 q/z/y),
-                    // 直接命中会 NoSuchMethodError 被吞、兜底静默失效(2026-11-25 真机
-                    // "频道不显示"回归实证), 故必须校验 q/z/y 三方法齐全。
+                    // 22.15=gpb/22.15.5.0=mzb, 方法形态逐字一致: static q() + boolean
+                    // z() + void y(), 且都引用 2016008), 按列表顺序取首个通过形状校验的
+                    // 类——仅类存在不够: 22.15 的 fob 同名异义为 IM 消息转换器 abstract
+                    // 类(无 q/z/y), 直接命中会 NoSuchMethodError 被吞、兜底静默失效
+                    // (2026-11-25 真机"频道不显示"回归实证), 故必须校验 q/z/y 三方法齐全。
                     // 全部漂移时静默放弃(fail-open 无害: 最坏回退到宿主原生行为=首进
                     // 聊天页可能空态, 下拉刷新可恢复)。
                     // g0 为混淆名, 按形状定位: 无参 void + 体内含 RequestMemoryListMessage
@@ -434,7 +435,8 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                             hookBeforeMethod(g0Method) { _ ->
                                 runCatching {
                                     val memoryClass = listOf(
-                                        "com.baidu.tieba.gpb", "com.baidu.tieba.fob",
+                                        "com.baidu.tieba.mzb", "com.baidu.tieba.gpb",
+                                        "com.baidu.tieba.fob",
                                         "com.baidu.tieba.nmb", "com.baidu.tieba.rmb",
                                         "com.baidu.tieba.glb"
                                     ).firstOrNull { name ->

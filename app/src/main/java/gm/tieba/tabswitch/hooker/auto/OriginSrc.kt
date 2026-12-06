@@ -252,10 +252,14 @@ class OriginSrc : XposedContext(), IHooker {
 }
 
 private val PB_VIEWER_URL_CLASS_CANDIDATES = listOf(
-    // 22.11~22.15 的查看器取图类(仅类名漂移, 22.15=f7e→l8e, a(PostData,int)/
-    // c(PbContent) 方法布局逐字同构); 旧名(如 22.14 的 y4e)被宿主回收复用为
+    // 22.11~22.15.1.1 的查看器取图类(仅类名漂移, 22.15=f7e→l8e, a(PostData,int)/
+    // c(PbContent) 方法布局逐字同构; 22.15.5.0 轮换为 eke, a(PostData,int)/
+    // c(PbContent)/内嵌 b(ArrayList,ArrayList,CHM,int,String) 方法布局同构(方法体
+    // 内 PostData 访问器名有漂移 m0/B0/R→i0/w0/Q, 不在 hook 目标签名内));
+    // 旧名(如 22.14 的 y4e)被宿主回收复用为
     // 无关节点时, 类存在但 c(PbContent) 已不存在,
-    // findAndHookMethod 按参数精确匹配自动落空到下一候选)
+    // findAndHookMethod 按参数精确匹配自动落空到下一候选
+    "com.baidu.tieba.eke",
     "com.baidu.tieba.l8e",
     "com.baidu.tieba.f7e",
     "com.baidu.tieba.kwd",

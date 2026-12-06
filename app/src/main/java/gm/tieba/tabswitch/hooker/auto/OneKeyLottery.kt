@@ -1501,10 +1501,14 @@ class OneKeyLottery : XposedContext(), IHooker {
             // 具名发送包装器（按版本候选）: 22.11=d57.getInstance().p(Context,long,ChatMsg,回调)
             // （旧 cn6.b().o 的漂移名；u57 是接口，Proxy 挂真实 listener 拿应答）;
             // 22.12 发送主路径为 k57.a() 返回的 l57.p, 22.13 轮换为 v57.a()→v57.p,
-            // 22.14 v57 被宿主回收复用（视频工具服务）, 轮换为 w57.a()→w57.p
-            // (同 4 参形态, 新名在前)
+            // 22.14 v57 被宿主回收复用（WriteTmpBridge.WriteVideoUtilService 发布视频工具服务）, 轮换为 w57.a()→w57.p
+            // (同 4 参形态); 22.15.1.1 起该形状 interface 被宿主移出短名空间
+            // (w57 回收为 ImTmpBridge 服务包装器 createService,
+            // 非早期注释误记的 Lottie), 具名链整体失效、靠上方自适应包装器兜底;
+            // 22.15.5.0 恢复为 ag7.a()→ag7.p(与 22.14 w57 逐字同构 interface,
+            // static a() 返回 bg7 包装, 新名在前)
             for (senderName in listOf(
-                "com.baidu.tieba.w57", "com.baidu.tieba.v57",
+                "com.baidu.tieba.ag7", "com.baidu.tieba.w57", "com.baidu.tieba.v57",
                 "com.baidu.tieba.k57", "com.baidu.tieba.d57"
             )) {
                 if (invoked) break

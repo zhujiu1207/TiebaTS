@@ -13,6 +13,7 @@ local.properties
 
 # 维护者本地文件：ZCode 审查约定与开发记录，不随开源仓库分发
 AGENTS.md
+docs/
 .zcodeignore
 
 # Gradle

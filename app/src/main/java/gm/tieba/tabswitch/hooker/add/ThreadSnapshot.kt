@@ -51,20 +51,25 @@ class ThreadSnapshot : XposedContext(), IHooker {
     }
 
     companion object {
-        // 宿主锚点(22.14 实证, 2026-11-25 模拟器联调三轮定位; 2026-11-25 反编译核对 22.15):
+        // 宿主锚点(22.14 实证, 2026-11-25 模拟器联调三轮定位; 2026-11-25 反编译核对
+        // 22.15.1.1, 2026-12-06 反编译核对 22.15.5.0):
         // 22.14 首屏 PbPage 数据链 = xtd(std 实现) → wtd → qud(聚合) →
         // lud(PbFull 首屏请求, kud 基类) → lud$a.convert(唯一解析点,
-        // parse PbListResIdl → gud.b 转 PbPageResIdl); 22.15 同链路轮换为
-        // nvd(mvd 基类, "PbFirstRequestModel", URL c/f/pb/firstPage 逐字同构)。
+        // parse PbListResIdl → gud.b 转 PbPageResIdl); 22.15.1.1 同链路轮换为
+        // nvd(mvd 基类, "PbFirstRequestModel", URL c/f/pb/firstPage 逐字同构);
+        // 22.15.5.0 轮换为 k6e(j6e 基类, "PbFirstRequestModel" 同串, convert 位于
+        // 内部类 k6e$a, convert(byte[],String) 形状逐字同构)。
         // 诊断实证: gud.b 有流量而 ajd$a.convert 零触发——请求模型是 lud 不是 ajd
         // (ajd 是同构的旧变体, 运行时不走)。mud 是 lud 的兄弟变体(重载/翻页),
-        // 22.15 对应 ovd("PbFullRequestModel", URL c/f/pb/page), 一并挂上。
+        // 22.15.1.1 对应 ovd("PbFullRequestModel", URL c/f/pb/page), 22.15.5.0
+        // 对应 l6e(j6e 基类, "PbFullRequestModel" 同串, convert 位于 l6e$a),
+        // 一并挂上。
         // 混淆类名随版本轮换, 漂移时 hookSafely 留痕、功能降级失效
         private val PB_FULL_CONVERTERS = arrayOf(
-            "com.baidu.tieba.nvd\$a", "com.baidu.tieba.lud\$a"
+            "com.baidu.tieba.k6e\$a", "com.baidu.tieba.nvd\$a", "com.baidu.tieba.lud\$a"
         )
         private val PB_PAGE_CONVERTERS = arrayOf(
-            "com.baidu.tieba.ovd\$a", "com.baidu.tieba.mud\$a"
+            "com.baidu.tieba.l6e\$a", "com.baidu.tieba.ovd\$a", "com.baidu.tieba.mud\$a"
         )
 
         // 旧管道腿(22.14+ 仅承载少量流量, 兼容 12.x~22.13 全版本主链路):

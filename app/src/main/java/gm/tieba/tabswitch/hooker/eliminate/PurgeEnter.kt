@@ -255,6 +255,13 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         // 改写为备份列表, 服务端即可正常返回; 3. 拦截localStorage写入, 空结果不许
         // 覆盖forumTab.forumData中的非空足迹。开启隐藏首页前若从未显示过足迹
         // (无备份可取), 无法凭空补数据, 维持原样。
+        // 首屏补偿(2026-12-06): H5 在组件 setup 时立即发起首次足迹拉取, 早于
+        // 本 hooker 的注入首拍(onPrimary 后 100ms, WebView 加载快时页面 setup
+        // 先完成), 首次请求带空 history 出去 → 首屏无足迹("刷新才显示"根因)。
+        // 脚本在 XHR 拦截就位后镜像宿主 native→H5 中继(so8.c 的 Event(
+        // naNotify)+document.dispatchEvent)补发 forumTab.didAppear, 该 key
+        // 在 main-page 的 notify 处理里非用户点击时精确只重拉足迹(w), 无列表
+        // 刷新副作用; 3 次退避、足迹块渲染出即停, 详见 JS 内注释。
         // 双tab页纠正脚本 PurgeEnterForumFix.js —— 进吧 WebView 落双tab页
         // ("我的吧/吧广场")的两条来源路径(forumConcern 下发页 / mainPage 被
         // 服务端追加 /hybrid 子路由, 详见该文件头注释)统一在 H5 层按页面

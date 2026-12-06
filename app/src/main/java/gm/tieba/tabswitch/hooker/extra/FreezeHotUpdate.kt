@@ -211,8 +211,8 @@ class FreezeHotUpdate : XposedContext(), IHooker {
         // (c/s/getWebviewCacheInfo)，不经过 PMS 也不经过 confsync，钩点1/2/3
         // 覆盖不到）。检查链：if8.f()/ReadRouterFileTask.e() →
         // OfflineResourceReqMsg（encode(boolean) 组 protobuf 请求体）→
-        // WebViewCacheRes(Sock|Http)Msg 响应 → gh8.G → g(Map) → m() 比版本 →
-        // oh8.c 下载 zip。before 吞 encode（返回 null）：encode 是
+        // WebViewCacheRes(Sock|Http)Msg 响应 → (22.15.5.0=nq8) gh8.G → g(Map) →
+        // m() 比版本 → oh8.c 下载 zip。before 吞 encode（返回 null）：encode 是
         // TbHttpMessageTask 发包前取请求体的入口，null 体使检查请求发不出
         // 有效 protobuf，服务端无从返回版本清单。类名/方法名五版本稳定未混淆
         // （OfflineResourceReqMsg 类名未混淆，encode dex 真名，五版本
@@ -230,13 +230,16 @@ class FreezeHotUpdate : XposedContext(), IHooker {
         // （gh8.z 自注册 task、长连接 socket 推送 WebViewCacheResSocketMsg）
         // 漏进响应，也在这里断掉下载。类名/泛型参数逐版轮换（gh8 同型轮换链：
         // 22.11 oe8/qbe → 22.12 uf8/aie → 22.13 jg8/hke → 22.14 kg8/ome →
-        // 22.15 gh8/aoe，五版本方法形态逐字同构 public final void g(Map)），
+        // 22.15 gh8/aoe → 22.15.5.0 nq8（309485 的短名类引用者之一(tieba 包内 5 处: OfflineResourceReqMsg/nq8/WebViewCacheResSocketMsg/QuickWebViewStatic/u36), g(Map)/
+        // o()/l()/B()/s() 方法布局同构, 差异仅辅助类型名轮换 jh8→qq8 等 146 处），五版本方法形态同构
+        // public final void g(Map)），
         // 泛型擦除后运行时只看名字 g + 参数 1 个 Map，五版本 dex 真名 g
         // （dex_methods.js 实证主 dex 方法表全含 g）。按形状 hookAllMethods：
         // 方法名 g + 唯一参数 Map。误伤边界：gh8 各版本主 dex 里 g 唯一
         // （a~z 单字母命名空间下 g 只此一处）。
         hookSafely("FreezeHotUpdate", "offline_download") {
             val offlineRepos = arrayOf(
+                "com.baidu.tieba.nq8",   // 22.15.5.0
                 "com.baidu.tieba.gh8",   // 22.15
                 "com.baidu.tieba.kg8",   // 22.14
                 "com.baidu.tieba.jg8",   // 22.13
@@ -321,7 +324,7 @@ class FreezeHotUpdate : XposedContext(), IHooker {
     private fun purgeOfflineBundles() {
         // b) 内存版本表清空（gh8 轮换链候选，与钩点7 同表）
         val repos = arrayOf(
-            "com.baidu.tieba.gh8", "com.baidu.tieba.kg8",
+            "com.baidu.tieba.nq8", "com.baidu.tieba.gh8", "com.baidu.tieba.kg8",
             "com.baidu.tieba.jg8", "com.baidu.tieba.uf8", "com.baidu.tieba.oe8"
         )
         for (className in repos) {

@@ -32,12 +32,19 @@ internal const val LOTTERY_GROUP_ASSISTANT_PORTRAIT_HASH = "tb.1.d7085e15."
 // 拉历史的 IMSDK 包装器单例类与条数。@我的群助手回复不走多播
 // 旁路（实测多播里只有别人的消息），拉历史是核查阶段拿到自己回复的唯一来源；
 // 曾据单次探测误判"恒返回空"——实际是回调常先回空包、数据随后才到。
-// 类名随版本轮换: 12.74=cn6 / 12.63=f96 / 22.12=k57 / 22.13=v57 / 22.14=w57
-// (22.15 核对 w57 未漂移, 仍为 ImTmpBridge$ImMemoryCacheManager 包装器)
+// 类名随版本轮换: 12.74=cn6 / 12.63=f96 / 22.12=k57 / 22.13=v57 / 22.14=w57 /
+// 22.15.1.1 起具名链整体失效(该形状 interface 被宿主移出短名空间, w57 在
+// 22.15.1.1 已回收复用为 ImTmpBridge 服务包装器(createService,
+// 非 Lottie——早前注释误记); 具名候选全部 callStaticMethod('a') 失败,
+// 拉历史靠后续探测落空自然降级) /
+// 22.15.5.0 恢复为 ag7(与 22.14 w57 逐字同构 interface: static a() 返回
+// bg7(getInstance()) 包装 + 8 参 i(Context,long,long,int,boolean,boolean,il6,og7)
+// 拉历史 + 4 参 p(Context,long,ChatMsg,rg7) 发送; ServiceReference "AlaLiveSdk"
+// IMSDKService 同串)。
 // (i(Context,long,…,回调接口) 8 参过滤器即插即用, 新名在前)
 internal val LOTTERY_FETCH_WRAPPERS = listOf(
-    "com.baidu.tieba.w57", "com.baidu.tieba.v57", "com.baidu.tieba.k57",
-    "com.baidu.tieba.cn6", "com.baidu.tieba.f96"
+    "com.baidu.tieba.ag7", "com.baidu.tieba.w57", "com.baidu.tieba.v57",
+    "com.baidu.tieba.k57", "com.baidu.tieba.cn6", "com.baidu.tieba.f96"
 )
 internal const val LOTTERY_FETCH_MESSAGE_COUNT = 60
 internal const val LOTTERY_FETCH_LATCH_MILLIS = 3_000L

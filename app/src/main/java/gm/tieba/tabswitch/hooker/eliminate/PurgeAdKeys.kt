@@ -88,7 +88,8 @@ internal object PurgeAdKeys {
     //                    同键异类 nb9/vc9/aga/lha, 键本身五版本一致)
     //   comment_scoring  帖子内"您认为当前评论区的氛围如何"打分卡(22.12 起存在:
     //                    22.12 x7d/l3d, 22.13 o9d/k3d, 22.14 vbd/r5d, 22.15 xcd/wcd,
-    //                    经 CommentTemplateAdapter.submitList 灌入; 22.11 无此键)
+    //                    22.15.5.0 nnd/ond, 经 CommentTemplateAdapter.submitList 灌入;
+    //                    22.11 无此键)
     internal val SCORING_TEMPLATE_KEYS = setOf("bawu_score_card", "comment_scoring")
 
     // 合成卡键: 打分卡可能内嵌于外层合成卡载荷——字面量已并入 Fs9Api.
