@@ -15,12 +15,6 @@
 
 去广告 - 界面精简 - 内容过滤 - 楼中楼排序更改 - 自动签到 / 自动打开签到等
 
-## 致谢
-
-- [Brevent](https://github.com/brevent/brevent)（liudongmiao）— `app/src/main/cpp/check/` 下的 Xposed 检测对抗代码（`anti-xposed.*`、`art.h`、`hash.*`、`inline.*`、`plt.*` 等）衍生自其 `brevent/native/jni/` 检测库，头文件守卫 `BREVENT_*` 保留以示可溯源。原代码以 WTFPL 发布，本模块按 GPL-3.0 整体分发。
-- [libxposed API](https://github.com/libxposed/api) / [LSPosed](https://github.com/LSPosed/LSPosed) / [LSPatch](https://github.com/LSPosed/LSPatch)
-- [DexKit](https://github.com/LuckyPray/DexKit)
-
 ## 许可证
 
 本项目以 [GPL-3.0](LICENSE) 分发。
