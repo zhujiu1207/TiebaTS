@@ -40,6 +40,14 @@ object Preferences {
 
     fun getString(key: String): String? = sTsPreferences.getString(key, null)
 
+    // 数值档位偏好(字体缩放百分比等)读写: int 存储天然兼容设置备份的
+    // Number→Long 分支, 读取缺省值由调用方指定
+    fun putInt(key: String, value: Int) {
+        sTsPreferences.edit().putInt(key, value).apply()
+    }
+
+    fun getInt(key: String, defValue: Int): Int = sTsPreferences.getInt(key, defValue)
+
     // 整集合覆写: 供配置弹窗以勾选结果整体替换
     fun putStringSet(key: String, values: Set<String>) {
         sTsPreferences.edit().putStringSet(key, values).apply()

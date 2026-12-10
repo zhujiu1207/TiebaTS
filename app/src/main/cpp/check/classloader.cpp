@@ -16,11 +16,7 @@
 static void inline fill_NewLocalRef(char v[]) {
     // _ZN3art9JNIEnvExt11NewLocalRefEPNS_6mirror6ObjectE
     // 模数在首次调用时确定后恒定(下列 else-if 死分支已删, 勿再"补回")
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 47;
-    }
+    const unsigned int m = 47;
 
     v[0x0] = '\\';
     v[0x1] = '^';
@@ -97,11 +93,7 @@ static inline jobject newLocalRef(JNIEnv *env, void *object) {
 
 static inline void fill_DeleteLocalRef(char v[]) {
     // _ZN3art9JNIEnvExt14DeleteLocalRefEP8_jobject
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 43;
-    }
+    const unsigned int m = 43;
 
     v[0x0] = '^';
     v[0x1] = 'X';
@@ -178,11 +170,7 @@ static void doAntiXposed(JNIEnv *env, jobject object, intptr_t hash) {
 
 static inline void fill_dalvik_system_BaseDexClassLoader(char v[]) {
     // dalvik/system/BaseDexClassLoader
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 31;
-    }
+    const unsigned int m = 31;
 
     v[0x0] = 'e';
     v[0x1] = 'c';
@@ -244,11 +232,7 @@ private:
 
 static inline void fill_VisitRoots(char v[]) {
     // _ZN3art9JavaVMExt10VisitRootsEPNS_11RootVisitorE
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 47;
-    }
+    const unsigned int m = 47;
 
     v[0x0] = '^';
     v[0x1] = 'X';
@@ -322,11 +306,7 @@ static void checkGlobalRef(JNIEnv *env, jclass clazz) {
 
 static inline void fill_SweepJniWeakGlobals(char v[]) {
     // _ZN3art9JavaVMExt19SweepJniWeakGlobalsEPNS_15IsMarkedVisitorE
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 59;
-    }
+    const unsigned int m = 59;
 
     v[0x0] = ']';
     v[0x1] = 'Y';

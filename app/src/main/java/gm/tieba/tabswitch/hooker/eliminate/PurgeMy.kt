@@ -55,13 +55,17 @@ class PurgeMy : XposedContext(), IHooker, Obfuscated {
         // 避免字段漂移时"我的"页全部功能区块被误清空
         runCatching {
             val zoneInfo = XposedHelpers.getObjectField(param.thisObject, "zone_info") as? List<*> ?: return
-            val filtered = zoneInfo.filter { zone ->
-                zone == null || runCatching {
+            // filterCopy 谓词是"剔除条件"(2026-12-07 事故修正: 未取反导致
+            // "删正常区块、留推广区块")。null 保留; 非 common/auxiliary(即推广
+            // 区块)剔除; type 读取失败 fail-open 保留(drop=false)
+            val filtered = Fs9Api.filterCopy(zoneInfo) { zone ->
+                zone != null && runCatching {
                     val type = XposedHelpers.getObjectField(zone, "type") as? String
-                    type == null || type == "common_func" || type == "auxiliary_func"
-                }.getOrDefault(true)
+                    val keep = type == null || type == "common_func" || type == "auxiliary_func"
+                    !keep
+                }.getOrDefault(false)
             }
-            if (filtered.size != zoneInfo.size) {
+            if (filtered !== zoneInfo) {
                 XposedHelpers.setObjectField(param.thisObject, "zone_info", filtered)
             }
         }.onFailure {

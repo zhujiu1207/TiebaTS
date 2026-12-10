@@ -16,6 +16,7 @@ import android.widget.TextView
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.hooker.IHooker
+import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.Logger
 import gm.tieba.tabswitch.util.dipToPx
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
@@ -62,8 +63,18 @@ class ProfileUserId : XposedContext(), IHooker {
         runCatching {
             val webContainer = findClass("com.baidu.tbadk.browser.TBWebContainerActivity")
             val base = findClass("com.baidu.tbadk.browser.BaseWebViewActivity")
-            val urlField = base.getDeclaredField("f").apply { isAccessible = true }
-            val webField = webContainer.getDeclaredField("L").apply { isAccessible = true }
+            // 单字母混淆字段 f(当前页 URL)/L(TbWebView)按"类型特征"解析而非裸按名:
+            // 两字段在 22.15.5.0 实证在位(BaseWebViewActivity.java:116 String f,
+            // L953/958 由 url 参数与 TAG_URL 赋值; TBWebContainerActivity.java:192
+            // public TbWebView L), 但单字母名无历史轮换记录可查, 下一版轮换即
+            // 整链失效——形状回退(f=String 且本类声明; L=TbWebView 类型唯一字段)
+            // 让后续轮换自动重定位, 失败才降级留痕(原生绑定链兜底)
+            val urlField = resolveProfileUrlField(base)
+            val webField = resolveTbWebViewField(webContainer)
+            if (urlField == null || webField == null) {
+                logBoth("ProfileUserId: f/L 字段形状回退未命中, H5 链路放弃(字段漂移?)")
+                return@runCatching
+            }
             val innerGetter = webField.type.getMethod("getInnerWebView")
             hookAfterMethod(webContainer, "onResume") { param ->
                 runCatching {
@@ -101,6 +112,38 @@ class ProfileUserId : XposedContext(), IHooker {
         return ("main_new_personal" in lower) ||
             ("usercenter" in lower) ||
             (("portrait" in lower || "user_id" in lower) && "tieba" in lower)
+    }
+
+    // BaseWebViewActivity 的当前页 URL 字段形状回退: 22.15.5.0 实证 f(:116,
+    // L953/958/962 由 url 参数与 TAG_URL 逐级赋值)。本类共有 4 个非静态 String
+    // 字段(f/g/j/q), "唯一 String 字段"分支实际不可达, 主路径是裸按名 f+类型
+    // 校验——按名是版本耦合点, 下版适配必须进反编译源复核 f 语义仍为当前页 URL
+    private fun resolveProfileUrlField(base: Class<*>): java.lang.reflect.Field? {
+        val named = runCatching { base.getDeclaredField("f") }.getOrNull()
+        if (named != null && named.type == String::class.java &&
+            !java.lang.reflect.Modifier.isStatic(named.modifiers)
+        ) {
+            return named.apply { isAccessible = true }
+        }
+        // 兜底: 名字漂移后若本类只剩一个 String 字段, 按唯一性接管
+        val candidates = base.declaredFields.filter {
+            !java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == String::class.java
+        }
+        if (candidates.size == 1) {
+            return candidates[0].apply { isAccessible = true }
+        }
+        return null
+    }
+
+    // TBWebContainerActivity 的 TbWebView 字段形状回退: 按类型唯一性定位
+    // (22.15.5.0 实证 L(:192) 是该类唯一 TbWebView 类型字段); 多候选时放弃
+    private fun resolveTbWebViewField(container: Class<*>): java.lang.reflect.Field? {
+        val candidates = container.declaredFields.filter {
+            !java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                it.type.name.endsWith(".TbWebView")
+        }
+        if (candidates.size != 1) return null
+        return candidates[0].apply { isAccessible = true }
     }
 
     // 页面渲染完成后探测 DOM; 防抖按 Activity 维度: 同一 Activity 实例的重复

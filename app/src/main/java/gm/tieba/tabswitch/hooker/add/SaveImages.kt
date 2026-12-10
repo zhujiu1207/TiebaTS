@@ -83,6 +83,10 @@ class SaveImages : XposedContext(), IHooker, Obfuscated {
         declaredFields.removeIf { it.type != ImageView::class.java }
 
         // 宿主版本混淆后可能不再声明 ImageView 字段, 此时放弃定位而不是 IndexOutOfBounds
+        // 版本依据(22.15.5.0, ImageViewerBottomLayout.java): 声明 c/h/j/k 四个 ImageView
+        // 字段, 末位 k 即当前命中的下载/原图按钮——lastOrNull 依赖"下载按钮恰为声明序
+        // 最后一个"的偶然事实, 下一版本适配时必须进反编译源复核声明序是否有新字段插在
+        // k 之后, 有则本定位静默错位(长按挂到无关按钮上)
         mDownloadImageViewField = declaredFields.lastOrNull()?.apply {
             // 宿主混淆字段几乎必为 private: 不 setAccessible 时 Field.get 抛
             // IllegalAccessException 被包装层吞掉, 长按保存监听器永远装不上

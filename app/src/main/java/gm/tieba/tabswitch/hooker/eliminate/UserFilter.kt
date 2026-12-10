@@ -282,10 +282,16 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
                 // 上限兜底防无界增长: 宿主 share 流程的同 cmd 查询也会顺带入表
                 if (map.size >= MAX_MAP_ENTRIES && !map.containsKey(normalized)) return
                 map[normalized] = internalId
-                Preferences.putString(mapKey, map.entries.joinToString("$MAP_SECTION") {
-                    "${it.key}$MAP_PAIR${it.value}"
-                })
             }
+            // 序列化+落盘移出锁外(2026-12-07 写放大修复): 被动收割在浏览热路径上,
+            // 5000 上限下 joinToString O(n) 在持锁区会拖住并发收割线程; 锁内只改
+            // map(CHM 自身并发安全), 快照串行化在锁外完成。唯一写入方收敛到本
+            // 函数(调用点仅 putMapping/putNameMapping 两个单写者入口), 锁外快照
+            // 至多包含其它线程已提交的条目, 持久化语义不变
+            Preferences.putString(
+                mapKey,
+                map.entries.joinToString("$MAP_SECTION") { "${it.key}$MAP_PAIR${it.value}" }
+            )
             // 能走到这里即发生过写入(上方两处 return 已拦截未写场景)
             Logger.log("过滤用户: $logTag $key -> $internalId")
         }

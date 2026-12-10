@@ -47,7 +47,11 @@ class ModuleEntry : XposedModule() {
         // 兼容层先登记入口实例：此后 XposedBridge.log 才能走框架日志通道
         XposedBridge.attach(this)
         mProcessName = param.processName
-        // 框架日志出口在 Logger 初始化前就要可用，这里挂一个直通 sink
+        // 早期日志 sink: 覆盖 XposedBridge.attach 之后、Logger 初始化之前的近零窗口。
+        // 注意其真实兜底边界(2026-12-07 注释纠偏): Logger.log 首行 isEnabled() 在
+        // Preferences.init 之前恒 false, sink 里的消息连 logcat 都不写; 真正兜底
+        // 早期日志的是 XposedBridge.log 优先走的 module.log(...) 框架通道——sink
+        // 只是双保险, 不是早期可见性的依靠
         XposedBridge.setLogSink(object : XposedBridge.LogSink {
             override fun log(message: String) {
                 Logger.log(message)

@@ -42,11 +42,6 @@ class Purge : XposedContext(), IHooker, Obfuscated {
         // 提为常量避免宿主 invoke 回调内每次分配
         private val REMOVE_TAB_TYPES = listOf("202", "6")
 
-        // sideway_card 取值方法按类缓存(首页 setList 高频路径, 避免逐元素全方法表扫描);
-        // 解析失败按 null 缓存。不能用 ConcurrentHashMap: 不允许 null value,
-        // getOrPut 在 put(null) 处抛 NPE 且负缓存永远写不进去; HashMap 允许 null
-        private val sidewayMethodCache = HashMap<Class<*>, java.lang.reflect.Method?>()
-
         // 首页彩蛋广告类名未混淆稳定, 方法名随版本混淆轮换
         private const val EASTER_EGG_DATA_HOLDER = "com.baidu.tieba.easteregg.data.EasterEggAdDataHolder"
         private const val EASTER_EGG_AD_CONTROLLER = "com.baidu.tieba.easteregg.EasterEggAdController"
@@ -61,16 +56,11 @@ class Purge : XposedContext(), IHooker, Obfuscated {
     // 首页插屏广告控制器类去重(hook() 单线程调用一次, 无需并发容器)
     private val insertAdHookedClasses = HashSet<String>()
 
-    // containsKey 判存而非 getOrPut: null 负缓存下 getOrPut 每次都会重算并覆盖
+    // sideway_card 取值方法缓存收敛到 Fs9Api.firstStringMethod(2026-12-07:
+    // 与 PurgeAdFeedCards.fallbackKeyMethods 单点化, CHM+哨兵免锁形态;
+    // 调用点 551 行 sidewayMethod(feed.javaClass) 同步改写)
     private fun sidewayMethod(clazz: Class<*>): java.lang.reflect.Method? =
-        synchronized(sidewayMethodCache) {
-            if (sidewayMethodCache.containsKey(clazz)) {
-                sidewayMethodCache[clazz]
-            } else {
-                runCatching { findFirstMethodByExactReturnType(clazz, String::class.java) }.getOrNull()
-                    .also { sidewayMethodCache[clazz] = it }
-            }
-        }
+        Fs9Api.firstStringMethod(clazz)
 
     // 中段注册点逐项隔离: 任一注册点抛异常(类名/签名随宿主版本漂移)只损失该功能
     // 点; hooker 级 catch 只兜崩溃不补注册, 不隔离时一个点漂移会让 hook() 其后的
@@ -426,20 +416,24 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                 "tbclient.Personalized.DataRes\$Builder",
                 "build", Boolean::class.javaPrimitiveType
             ) { param ->
-                // 复制式过滤: 不原地修改调用方列表(可能不可变), 元素为 null/异常时保留, 避免异常击穿宿主;
-                // 无命中不写回, 避免每条推荐响应都分配一张与原表等大的副本
+                // 复制式过滤统一走 Fs9Api.filterCopy(无命中返回原引用零分配,
+                // 2026-12-07 收敛自手写 filter+size 守卫; 谓词口径逐字保持:
+                // null/异常 fail-open 保留)
                 val threadList = XposedHelpers.getObjectField(param.thisObject, "thread_list") as? List<*>
                 if (threadList != null) {
-                    val filtered = threadList.filter { thread ->
-                        thread == null || runCatching {
-                            XposedHelpers.getObjectField(thread, "forum_info") != null &&
+                    // filterCopy 谓词是"剔除条件"(与 Kotlin filter 的"保留条件"相反,
+                    // 2026-12-07 事故修正: 首次收敛时未整体取反, 广告判定变成了
+                    // "删正常帖留广告帖", 首页推荐整流反转)。null 保留 = drop 返回 false
+                    val filtered = Fs9Api.filterCopy(threadList) { thread ->
+                        thread != null && runCatching {
+                            !(XposedHelpers.getObjectField(thread, "forum_info") != null &&
                                 XposedHelpers.getObjectField(thread, "ala_info") == null && run {
                                     val worksInfo = XposedHelpers.getObjectField(thread, "works_info")
                                     !(worksInfo != null && XposedHelpers.getObjectField(worksInfo, "is_works") as? Int == 1)
-                                }
-                        }.getOrDefault(true)
+                                })
+                        }.getOrDefault(false)
                     }
-                    if (filtered.size != threadList.size) {
+                    if (filtered !== threadList) {
                         XposedHelpers.setObjectField(param.thisObject, "thread_list", filtered)
                     }
                 }
@@ -464,15 +458,16 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                 "tbclient.PbPage.DataRes\$Builder",
                 "build", Boolean::class.javaPrimitiveType
             ) { param ->
-                // 复制式过滤: 不原地 removeIf(入参可能不可变); 无命中不写回
+                // filterCopy 谓词是"剔除条件"(2026-12-07 事故修正: 未取反导致
+                // "删全部正常回复、只留 AI 卡楼层", 帖子页楼层为空)。null 保留
                 val postList = XposedHelpers.getObjectField(param.thisObject, "post_list") as? List<*>
                 if (postList != null) {
-                    val filtered = postList.filter { post ->
-                        post == null || runCatching {
-                            XposedHelpers.getObjectField(post, "aichat_bot_comment_card") == null
-                        }.getOrDefault(true)
+                    val filtered = Fs9Api.filterCopy(postList) { post ->
+                        post != null && runCatching {
+                            XposedHelpers.getObjectField(post, "aichat_bot_comment_card") != null
+                        }.getOrDefault(false)
                     }
-                    if (filtered.size != postList.size) {
+                    if (filtered !== postList) {
                         XposedHelpers.setObjectField(param.thisObject, "post_list", filtered)
                     }
                 }
@@ -500,18 +495,18 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                 // 聊天室
                 XposedHelpers.setObjectField(param.thisObject, "frs_bottom", null)
 
-                // 吧友直播(复制式过滤: 入参不可变列表时原地 removeIf 抛异常,
-                // 会中断本回调内后续 business_promot/activityhead 清理);
-                // 无命中不写回, 避免每条响应都分配一张与原表等大的副本(与其余
-                // 过滤分支的 size 守卫口径一致)
+                // 吧友直播(Fs9Api.filterCopy: 入参不可变列表安全, 无命中零分配——
+                // 2026-12-07 收敛自手写 filter+size 守卫; 谓词口径逐字保持);
                 val frsMainTabList = XposedHelpers.getObjectField(param.thisObject, "frs_main_tab_list") as? List<*>
                 if (frsMainTabList != null) {
-                    val filteredTabs = frsMainTabList.filter { tab ->
-                        tab == null || runCatching {
-                            XposedHelpers.getObjectField(tab, "tab_type") as? Int != 92
-                        }.getOrDefault(true)
+                    // filterCopy 谓词是"剔除条件"(2026-12-07 事故修正: 未取反)。
+                    // null tab 保留; tab_type==92(吧友直播)剔除
+                    val filteredTabs = Fs9Api.filterCopy(frsMainTabList) { tab ->
+                        tab != null && runCatching {
+                            XposedHelpers.getObjectField(tab, "tab_type") as? Int == 92
+                        }.getOrDefault(false)
                     }
-                    if (filteredTabs.size != frsMainTabList.size) {
+                    if (filteredTabs !== frsMainTabList) {
                         XposedHelpers.setObjectField(param.thisObject, "frs_main_tab_list", filteredTabs)
                     }
                 }
@@ -530,11 +525,16 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                 "build", Boolean::class.javaPrimitiveType) { param ->
                 val tabList = XposedHelpers.getObjectField(param.thisObject, "tab") as? List<*>
                     ?: return@hookBeforeMethod
-                XposedHelpers.setObjectField(param.thisObject, "tab", tabList.filter { tab ->
-                    tab == null || runCatching {
-                        XposedHelpers.getObjectField(tab, "tab_type") as? Int != 92
-                    }.getOrDefault(true)
-                })
+                // filterCopy 谓词是"剔除条件"(2026-12-07 事故修正: 未取反)。
+                // null tab 保留; tab_type==92 剔除
+                val filtered = Fs9Api.filterCopy(tabList) { tab ->
+                    tab != null && runCatching {
+                        XposedHelpers.getObjectField(tab, "tab_type") as? Int == 92
+                    }.getOrDefault(false)
+                }
+                if (filtered !== tabList) {
+                    XposedHelpers.setObjectField(param.thisObject, "tab", filtered)
+                }
             }
         }
 
@@ -701,6 +701,9 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                     return XposedBridge.invokeOriginalMethod(param.method, param.thisObject, param.args)
                 }
             })
+        }.onFailure {
+            // 类漂移时无痕失效最难排查, 与本文件其余注册点的 hookSafely 留痕口径对齐
+            logBoth("Purge: 云控H5弹窗处理器注册失败 -- $it")
         }
 
         // 帖子内容

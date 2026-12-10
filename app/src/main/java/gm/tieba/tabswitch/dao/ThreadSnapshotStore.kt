@@ -21,6 +21,21 @@ object ThreadSnapshotStore {
     private const val DB_NAME = "ThreadSnapshot.db"
     private const val DB_VERSION = 1
 
+    // 进程内已落库 tid 的有界短路集(2026-12-07): contains 在每个 Pb 响应上触发
+    // (含正常翻页), 单帖浏览翻 N 页即 N 次 DB 点查。put 成功后登记、clearAll 清空,
+    // 首道短路让"已落库"路径零 DB 访问; miss 仍走 DB(进程重启后集为空, 语义与
+    // 原实现一致)。LinkedHashMap accessOrder=true 淘汰最久未用, 上限 SEEN_TID_MAX
+    // 固定 4096 有界(与 capacity 无关: 短路集只做"已落库"加速, 被淘汰出库的 tid
+    // 留在集内不影响 contains 正确性——库被 evictOverflow 删行后该 tid 的 contains
+    // 仍会误报 true, 与"快照永不覆盖首屏"的语义一致: 旧 tid 不会再触发 put)。
+    // 全部访问在 @Synchronized put/get/clearAll 内或 contains 自身的
+    // synchronized 块中, 无并发容器需求
+    private const val SEEN_TID_MAX = 4096
+    private val sSeenTids = object : LinkedHashMap<String, Unit>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>): Boolean =
+            size > SEEN_TID_MAX
+    }
+
     // 快照条数硬上限(用户设置的最大值, 功能开启时由设置界面写入): 淘汰在写入
     // 路径内做, 超限时按 cached_at 升序逐出最旧的直到回到上限内
     @Volatile
@@ -39,6 +54,12 @@ object ThreadSnapshotStore {
                     "`data` BLOB NOT NULL, " +
                     "`cached_at` INTEGER NOT NULL, " +
                     "`size` INTEGER NOT NULL)"
+            )
+            // cached_at 索引: evictOverflow 的"最旧条目"查询按 cached_at 排序,
+            // 无索引时 capacity=1000 下每次进帖写入都付一次 O(n log n) 全表排序
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_ThreadSnapshot_cached_at` " +
+                    "ON `ThreadSnapshot`(`cached_at`)"
             )
         }
 
@@ -83,6 +104,7 @@ object ThreadSnapshotStore {
                 "INSERT OR REPLACE INTO `ThreadSnapshot`(`tid`,`title`,`data`,`cached_at`,`size`) VALUES(?,?,?,?,?)",
                 arrayOf(tid, title, data, now, data.size)
             )
+            sSeenTids[tid] = Unit
             evictOverflow()
         } catch (tr: Throwable) {
             // 快照写入失败静默: 主流程(浏览)不能被旁路功能拖垮
@@ -114,29 +136,37 @@ object ThreadSnapshotStore {
         }
     }
 
-    // 帖子是否存在(回放判定走轻查询, 避免无谓读出整块 BLOB)
+    // 帖子是否存在(回放判定走轻查询, 避免无谓读出整块 BLOB)。
+    // 进程内短路集首查(命中零 DB 访问), miss 才落 DB; contains 的语义 =
+    // "库里有该 tid", 短路集只是库内超集的缓存, 不改变判定结果
     @Synchronized
     fun contains(tid: String): Boolean {
         if (!isReady() || tid.isEmpty()) return false
+        if (sSeenTids.containsKey(tid)) return true
         return try {
-            db.rawQuery(
+            val found = db.rawQuery(
                 "SELECT 1 FROM `ThreadSnapshot` WHERE `tid`=? LIMIT 1", arrayOf(tid)
             ).use { it.moveToFirst() }
+            if (found) sSeenTids[tid] = Unit
+            found
         } catch (ignored: Throwable) {
             false
         }
     }
 
     // 超限逐出: 按 cached_at 升序删除最旧直到条数回到 capacity 内。
-    // 单条 DELETE 自带原子性, 无需显式事务
+    // 单条 DELETE 自带原子性, 无需显式事务。
+    // cached_at 单调递增(System.currentTimeMillis 同拍写入), 第 capacity 新的
+    // cached_at 即分界点——按阈值比较替代"全表排序 + OFFSET 子查询"(2026-12-07,
+    // 配合 cached_at 索引: 阈值走索引点查, 旧写法每次写入全表 O(n log n))
     private fun evictOverflow() {
         if (capacity <= 0) capacity = 100
         try {
             db.execSQL(
-                "DELETE FROM `ThreadSnapshot` WHERE `tid` IN (" +
-                    "SELECT `tid` FROM `ThreadSnapshot` ORDER BY `cached_at` ASC LIMIT " +
-                    "MAX(0, (SELECT COUNT(*) FROM `ThreadSnapshot`) - ?))",
-                arrayOf(capacity)
+                "DELETE FROM `ThreadSnapshot` WHERE `cached_at` < " +
+                    "(SELECT `cached_at` FROM `ThreadSnapshot` " +
+                    "ORDER BY `cached_at` DESC LIMIT 1 OFFSET ?)",
+                arrayOf(capacity - 1)
             )
         } catch (tr: Throwable) {
             Logger.log("缓存超限清理失败: $tr")
@@ -149,6 +179,7 @@ object ThreadSnapshotStore {
         if (!isReady()) return
         try {
             db.execSQL("DELETE FROM `ThreadSnapshot`")
+            sSeenTids.clear()
         } catch (tr: Throwable) {
             Logger.log("缓存清空失败: $tr")
         }

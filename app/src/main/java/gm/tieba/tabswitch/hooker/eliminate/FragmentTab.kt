@@ -697,22 +697,12 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
         HashMap<Class<*>, Pair<java.lang.reflect.Field, java.lang.reflect.Field>?>()
 
     // 22.11+: 首页顶栏右上角"+"发帖按钮 (HomeTabBarRightSlot 内的普通ImageView)
-    // TripleSlotFlexLayout 每次 onLayout 都会重排, 在其后持续保持隐藏
+    // TripleSlotFlexLayout 每次 onLayout 都会重排, 在其后持续保持隐藏。
+    // 钩点已收敛到 RightSlotLocator 单钩多路分发(2026-12-07, 与 HomeTopBar 共用)
     private fun hideHomeWriteButton() {
         HomeTopBarState.registerSearchIconCapture()
-        try {
-            hookAfterMethod(
-                "com.baidu.tieba.homepage.view.TripleSlotFlexLayout",
-                "onLayout",
-                Boolean::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            ) { param ->
-                hideWriteButtonIn(param.thisObject as android.view.View)
-            }
-        } catch (ignored: Throwable) {
+        RightSlotLocator.registerOnLayoutConsumer { layout ->
+            hideWriteButtonIn(layout)
         }
     }
 

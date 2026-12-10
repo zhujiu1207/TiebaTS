@@ -109,28 +109,16 @@ class HomeSearchIcon : XposedContext(), IHooker {
         }
     }
 
-    // getSearchIconView 的反射解析缓存。负结果用 Optional.empty 落条目:
-    // ConcurrentHashMap.computeIfAbsent 对 null 不记录, 负缓存会永久失效,
-    // 版本漂移后 y/z 钩点(随首页滚动每帧触发)每次都要重扫类层次并构造
-    // NoSuchMethodException。y/z 每帧触发, callMethod 每次都遍历类层次查找方法
-    private val sSearchIconGetterCache =
-        java.util.concurrent.ConcurrentHashMap<Class<*>, java.util.Optional<java.lang.reflect.Method>>()
+    // getSearchIconView 的反射解析缓存已收敛到 RightSlotLocator.searchIconGetterOf
+    // (2026-12-07 单点化: 其注释即宣称与 FragmentTab/HomeTopBar 共用单份实现,
+    // 本处属漏改点——语义相同(沿父类链解析+null 负缓存), CHM+Optional 形态退场)。
+    // RightSlotLocator 的 HashMap 有 null 负缓存且访问点全主线程, 免 Optional 装箱
 
     // 22.11+: 强制右槽位放大镜可见可点。y/z 钩点每滚动帧触发, 属性写入前先比对
     // 当前值——无条件写 alpha/visibility 会各自触发一次宿主侧无效化重绘
     private fun forceSearchIconVisible(slot: View) {
         try {
-            val getter = sSearchIconGetterCache.computeIfAbsent(slot.javaClass) { clazz ->
-                var c: Class<*>? = clazz
-                while (c != null && c != Any::class.java) {
-                    try {
-                        return@computeIfAbsent java.util.Optional.of(c.getDeclaredMethod("getSearchIconView"))
-                    } catch (ignored: NoSuchMethodException) {
-                    }
-                    c = c.superclass
-                }
-                java.util.Optional.empty()
-            }.orElse(null) ?: return
+            val getter = RightSlotLocator.searchIconGetterOf(slot.javaClass) ?: return
             val icon = getter.invoke(slot) as? View ?: return
             if (icon.visibility != View.VISIBLE) {
                 icon.visibility = View.VISIBLE

@@ -196,7 +196,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                 textSize = 17f
                 setTextColor(colors.title)
                 typeface = Typeface.DEFAULT_BOLD
-                text = "检测到贴吧更新"
+                text = "检测到更新"
             }
             val message = TextView(activity).apply {
                 textSize = 13f
@@ -426,7 +426,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                 textSize = 17f
                 setTextColor(colors.title)
                 typeface = Typeface.DEFAULT_BOLD
-                text = "检测到贴吧更新"
+                text = "检测到更新"
             }
             val message = TextView(activity).apply {
                 textSize = 13f

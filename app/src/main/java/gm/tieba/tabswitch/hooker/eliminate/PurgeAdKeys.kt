@@ -45,6 +45,10 @@ internal object PurgeAdKeys {
     internal const val PB_POST_DATA_CLASS = "com.baidu.tieba.tbadkcore.data.PostData"
 
     internal const val PB_FALLING_VIEW = "com.baidu.tieba.pb.view.PbFallingView"
+    // 红包动画展示入口方法名: 22.11~22.15.5.0 六版本反编译逐一实证
+    // PbFallingView.C(AdverSegmentData, TbPageContext, int, boolean) 同签名稳定
+    // (2211/2212/2213/2214 L1001, 2215/22155 L1011); 消费侧(PurgeAdPbInsert)按
+    // 形状 4 参([2]=int [3]=boolean)过滤后 singleOrNull, 按名 C 仅兜底
     internal const val PB_FALLING_SHOW = "C"
 
     internal const val FRS_DATA_RES_BUILDER = "tbclient.FrsPage.DataRes\$Builder"

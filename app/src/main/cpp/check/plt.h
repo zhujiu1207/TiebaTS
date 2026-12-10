@@ -25,7 +25,8 @@ typedef struct Symbol {
     const char *symbol_name;
 } Symbol;
 
-int dl_iterate_phdr_symbol(Symbol *symbol);
+// dl_iterate_phdr_symbol 已 static 化于 plt.c(2026-12-07): 唯一调用方是
+// 同文件 plt_dlsym, 导出面收紧防止上游 PLT 位组合路径被误复活
 
 void *plt_dlsym(const char *name);
 

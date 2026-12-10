@@ -12,6 +12,9 @@ import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
 import gm.tieba.tabswitch.dao.Preferences.putBoolean
 import gm.tieba.tabswitch.hooker.IHooker
+import gm.tieba.tabswitch.hooker.Obfuscated
+import gm.tieba.tabswitch.hooker.deobfuscation.Matcher
+import gm.tieba.tabswitch.dao.AcRules.findRule
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.dipToPx
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
@@ -22,18 +25,21 @@ import gm.tieba.tabswitch.widget.TbToast
 // 低配模式: 主开关聚合多项性能优化, 降低贴吧在中低端设备上的负载
 // 1) 禁视频自动播放   VideoAudioHelper 全局自动播放闸门短路, 点击才播
 // 2) 禁视频预加载     PreLoadVideoSwitchManager 总闸判负 + DuMediaPrefetch 媒体预取短路
+//                     + PCDN 启动入口短路(见 matchers()/hookPcdnStart 注释)
 // 3) GIF 静态化       GifView 改载 CDN 首帧静图, 停止动图循环解码
 // 4) 减弱动画         页面过场改 (0,0) 无动画 + 列表滑动入场动画关闭
 // 5) 降低图片请求质量 JPEG 质量档降为流量档 + 请求尺寸上限 720, CDN 出小图
 // 6) 超低配模式       篡改宿主低分设备判定阈值与配置串, 让官方低分降级机制强制生效
-// 所有目标均为宿主非混淆类(com.baidu.tbadk.*/com.baidu.adp.*), 无需反混淆规则;
-// 方法名本身可能是混淆产物(如 l0), 随宿主版本漂移时按区静默降级, 互不影响
+// 1-5 项均为宿主非混淆类(com.baidu.tbadk.*/com.baidu.adp.*), 无需反混淆规则;
+// 方法名本身可能是混淆产物(如 l0), 随宿主版本漂移时按区静默降级, 互不影响。
+// 2 项中的 PCDN 启动入口是混淆类(轮换链 qje→zke→ywe), 依赖反混淆规则库,
+// 规则缺失(反混淆未跑/失败)时该项单独静默降级, 不影响其余各项
 //
 // 激活模型: 主键 low_spec_mode 为 hooker 注册激活门, 各子键为运行时分项开关;
 // 子项在回调内实时读取, 模块设置页点击主开关: 关闭状态弹出配置弹窗,
 // 开启状态直接关闭; 主键状态 = 任一子项开启, 由弹窗保存时统一落盘
 @Suppress("DEPRECATION")
-class LowSpecMode : XposedContext(), IHooker {
+class LowSpecMode : XposedContext(), IHooker, Obfuscated {
 
     override fun key(): String {
         return "low_spec_mode"
@@ -55,6 +61,11 @@ class LowSpecMode : XposedContext(), IHooker {
             blockVideoPreload()
         } catch (tr: Throwable) {
             logBoth("LowSpecMode: 禁视频预加载加载失败: $tr")
+        }
+        try {
+            hookPcdnStart()
+        } catch (tr: Throwable) {
+            logBoth("LowSpecMode: PCDN 启动短路加载失败: $tr")
         }
         try {
             staticizeGif()
@@ -155,6 +166,91 @@ class LowSpecMode : XposedContext(), IHooker {
         }
     }
 
+    override fun matchers(): List<Matcher> {
+        return listOf(
+            // 22.11+: PCDN(百度视频 P2P 分发)配置解析类。类内唯一组合特征为
+            // "p2p_config"+"domain_list"(方法体 f(JSONObject) 解析云控开关), 全 dex
+            // 字节层实测唯一(22.15.5.0=classes13.dex 各 1 次, 无跨 dex 碰撞类;
+            // jadx 源码视图 22.11=s8e / 22.12=cfe / 22.13=jhe / 22.14=qje /
+            // 22.15.1.1=zke / 22.15.5.0=ywe, 单类命中)。
+            // 方法级特征命中的是配置解析方法 f(JSONObject), 规则作类定位锚
+            object : Matcher("low_spec_pcdn_config") {
+                override val methodMatcher =
+                    org.luckypray.dexkit.query.matchers.MethodMatcher.create().usingStrings("p2p_config", "domain_list")
+            }.apply {
+                classMatcher =
+                    org.luckypray.dexkit.query.matchers.ClassMatcher.create().usingStrings("p2p_config", "domain_list")
+                requiredVersion = "22.11.0.0"
+            },
+            // 22.11+: PCDN 启动方法本体。b(boolean) 的方法级特征 = "pcdn" 字符串
+            // (putExtra extra key); 类级限定沿用配置类特征, 命中集 = b 本体 +
+            // 内部类 ywe$b.run(其日志串"解析pcdn的错误是"含 pcdn 子串前的独立
+            // 常量虽不同, 但 ywe$ 前缀类同过类级过滤, 双双入规则库)。
+            // hook 侧按规则方法名挂载时以形状(static void(Boolean))消歧:
+            // b 命中形状, $b.run(public void 无参)被形状排除, 无误伤。
+            // 首轮上机教训: 曾按"类内形状 public static void(Boolean) 唯一"定位,
+            // 但 Titan 插桩会给真方法生成同签名桩方法(jadx 视图不可见, 运行时
+            // declaredMethods 命中 a+b 两枚), 歧义放弃链路触发 hook 静默失效。
+            // 二轮教训: addInvoke(service ctor) 组合实测未产出规则(DexKit 查询
+            // 语义待查), 改为"多规则命中+hook 侧形状消歧", 规则库可见性更好
+            object : Matcher("low_spec_pcdn_start") {
+                override val methodMatcher =
+                    org.luckypray.dexkit.query.matchers.MethodMatcher.create()
+                        .usingStrings("pcdn")
+            }.apply {
+                classMatcher =
+                    org.luckypray.dexkit.query.matchers.ClassMatcher.create().usingStrings("p2p_config", "domain_list")
+                requiredVersion = "22.11.0.0"
+            }
+        )
+    }
+
+    // PCDN 启动短路: 上述配置类每次收到云端视频云控配置(f(JSONObject) 解析)即调
+    // public static void b(boolean) —— b 内先做 TurbonetEngine(播放器 P2P 底座,
+    // libturbonet.so)初始化, 再拉起 CyberRemotePlayerService(putExtra("pcdn", true))
+    // 走跨进程 install, 3 秒后自停; 首页/进吧/帖子页各视频组件的 pcdn-enable
+    // 播放选项全部依赖该初始化产出的 netHandle, 短路 b(...) 后 handle
+    // 恒 0, 播放端落在 pcdn 禁用分支, 天然回退 CDN 直连, 播放功能无损。
+    // 短路归属 low_spec_video_preload: P2P 上传是预加载/预取链路的流量黑洞,
+    // 语义同族。
+    // 定位方式: 规则 low_spec_pcdn_start 按 "pcdn" 串命中 b 本体(+可能同类的
+    // 内部类方法), hook 侧按规则方法名挂载并以形状(static void(Boolean))消歧:
+    // b 命中形状, 非静态/无参的内部类方法被排除; Titan 桩方法不含 "pcdn" 串
+    // 不会进规则集(一轮教训: 桩在 jadx 视图不可见但运行时存在, 纯形状定位
+    // 会歧义失效, 必须"规则定位+形状校验"双闸)。规则缺失(反混淆未跑/失败)
+    // 时静默降级, 不影响其余各项
+    private fun hookPcdnStart() {
+        findRule("low_spec_pcdn_start") { _, clazz, method ->
+            val owner = runCatching { findClass(clazz) }.getOrNull()
+            if (owner == null) {
+                logBoth("LowSpecMode: PCDN 配置类缺失 -- $clazz")
+                return@findRule
+            }
+            val targets = owner.declaredMethods.filter { md ->
+                md.name == method &&
+                    md.returnType == Void.TYPE &&
+                    md.parameterTypes.size == 1 &&
+                    md.parameterTypes[0] == Boolean::class.javaPrimitiveType &&
+                    java.lang.reflect.Modifier.isStatic(md.modifiers)
+            }
+            if (targets.isEmpty()) {
+                logBoth("LowSpecMode: PCDN 启动入口匹配失败 -- $clazz#$method 无 static void(Boolean) 方法")
+                return@findRule
+            }
+            targets.forEach { md ->
+                runCatching {
+                    hookBeforeMethod(md) { param ->
+                        if (isEnabled("low_spec_video_preload")) {
+                            param.setResult(null)
+                        }
+                    }
+                }.onFailure {
+                    logBoth("LowSpecMode: PCDN 启动短路挂载失败 -- ${md.name}${md.parameterTypes.contentToString()} -- $it")
+                }
+            }
+        }
+    }
+
     private fun staticizeGif() {
         // GifView.l0(GifInfo) 内部按宿主动图开关二选一加载 mDynamicUrl/mStaticUrl:
         // 开启时把动态 URL 改写为静态 URL(CDN GIF 首帧), 网络体积与解码内存同降;
@@ -175,6 +271,7 @@ class LowSpecMode : XposedContext(), IHooker {
             }
         }
     }
+
 
     private fun weakenAnimation() {
         // 页面过场: hook ActivityPendingTransitionFactory 的两个动画方法。

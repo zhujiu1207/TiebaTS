@@ -31,7 +31,7 @@ android {
         minSdk = 28
         targetSdk = targetSdkVersion
         versionCode = commitCount
-        versionName = "5.3.5"
+        versionName = "5.3.6"
         if (versionName!!.contains("alpha") || versionName!!.contains("beta")) {
             versionNameSuffix = ".$commitCountSinceLatestTag"
         }
@@ -168,9 +168,13 @@ dependencies {
     // 加载、字符串查询优化(本项目 12/21 matcher 为字符串特征)、usingNumbers
     // 浮点修复(ResMatcher 路径)、线程池销毁 SIGABRT 修复。无破坏性 API 变更,
     // 全项目 ClassMatcher 均走 create() DSL(2.3.0 修复的 ClassMatcher(Class<?>) 构造器未用)
+    // 2.3.1(2026-11-27): 纯 so 层崩溃修复(DEX 041 容器/未填充 data 段/非空
+    // link data 的解析崩溃, 独立 DEX 文件路径加载修复, native 越界检查加固,
+    // Linux/Android DEX 导出可靠性), 无 API 变更。均为边界场景防御, 22.x
+    // 常规 dex 在 2.3.0 无已知问题, 升级属稳健性收益
     // 不引 okhttp: 签到层仅 3 个同步 JSON 接口, HttpURLConnection(平台自带,
     // keep-alive 连接复用)足够, 省去 okhttp+okio 整链 dex 体积
-    implementation("org.luckypray:dexkit:2.3.0")
+    implementation("org.luckypray:dexkit:2.3.1")
     implementation("dev.rikka.ndk.thirdparty:cxx:1.2.0")
 
     // JVM 单测: XposedContext.safeConstantFor / DeobfuscationHelper 版本区间等

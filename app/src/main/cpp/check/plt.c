@@ -77,6 +77,25 @@ static inline bool sym_idx_in_bounds(size_t idx, size_t strsz) {
     return strsz > 0 && idx < strsz / sizeof(ElfW(Sym));
 }
 
+// 各表自身落在某 PT_LOAD 可读区间内的粗校验: dynsym/strtab 有 strsz 逻辑界,
+// 而 bloom/bucket/chain 表的物理范围只有动态段声明, 被篡改 so 声明超大
+// nbucket/maskwords 时首解引用即 SIGSEGV(上限 0x10000000 仍允许 1GB bucket
+// 表)。此校验遍历 phdr 找覆盖该地址的 PT_LOAD, 不在任一可读 LOAD 内即拒绝;
+// 粗于逐字节 extent(表尾越界到相邻 LOAD 的极端形态仍漏), 但把"声明即崩"
+// 的直接死法堵死, 与 strsz 逻辑界互补
+static bool addr_in_readable_load(const struct dl_phdr_info *info, const void *addr) {
+    if (addr == NULL || info == NULL) return false;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+        const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
+        if (phdr->p_type != PT_LOAD || (phdr->p_flags & PF_R) == 0) continue;
+        uintptr_t start = (uintptr_t) (info->dlpi_addr + phdr->p_vaddr);
+        uintptr_t end = start + (uintptr_t) phdr->p_memsz;
+        uintptr_t a = (uintptr_t) addr;
+        if (a >= start && a < end) return true;
+    }
+    return false;
+}
+
 // 链遍历迭代上限: 合法链长不超过符号数(<< strsz/16 量级), 损坏的 GNU_HASH
 // 链可能成环或无终止标志, 无上限会死循环乃至越界读
 #define CHAIN_MAX_STEPS 0x100000u
@@ -118,6 +137,16 @@ find_symbol(struct dl_phdr_info *info, ElfW(Dyn) *base_addr, const char *symbol)
         ElfW(Addr) *gnu_bloom_filter_ = (ElfW(Addr) *) (dt_gnu_hash + 4);
         uint32_t *gnu_bucket_ = (uint32_t *) (gnu_bloom_filter_ + gnu_maskwords_);
         uint32_t *gnu_chain_ = gnu_bucket_ + gnu_nbucket_ - gnu_symoffset_;
+
+        // 三表物理 extent 校验(见 addr_in_readable_load): 声明值过了上限
+        // 检查仍可能指向未映射区间, 首解引用即崩
+        if (!addr_in_readable_load(info, gnu_bloom_filter_) ||
+            !addr_in_readable_load(info, gnu_bucket_) ||
+            !addr_in_readable_load(info, gnu_chain_) ||
+            !addr_in_readable_load(info, dynsym) ||
+            !addr_in_readable_load(info, dynstr)) {
+            return NULL;
+        }
 
         --gnu_maskwords_;
 
@@ -170,6 +199,10 @@ find_symbol(struct dl_phdr_info *info, ElfW(Dyn) *base_addr, const char *symbol)
         if (nbucket_ == 0 || nbucket_ > 0x10000000u) return NULL;
         uint32_t *bucket_ = dt_hash + 2;
         uint32_t *chain_ = bucket_ + nbucket_;
+        if (!addr_in_readable_load(info, bucket_) ||
+            !addr_in_readable_load(info, chain_)) {
+            return NULL;
+        }
 
         uint32_t hash = elf_hash((uint8_t *) (symbol));
         uint32_t steps = 0;
@@ -230,6 +263,11 @@ static int callback(struct dl_phdr_info *info, __unused size_t size, void *data)
     return 0;
 }
 
+// 遍历全部已加载 so 按符号名查找。本文件内部唯二入口: plt_dlsym 与自身,
+// 唯一 check 组合是 PLT_CHECK_SYM_ONE(上游 PLT_APP/PLT_ALL 位组合路径已随
+// path.c 移除), 无跨翻译单元调用方, static 化防误用复活
+static int dl_iterate_phdr_symbol(Symbol *symbol);
+
 void *plt_dlsym(const char *name) {
     Symbol symbol;
     memset(&symbol, 0, sizeof(Symbol));
@@ -240,11 +278,9 @@ void *plt_dlsym(const char *name) {
 }
 
 /**
- * symbol->check 按位组合 PLT_CHECK_PLT_APP / PLT_CHECK_PLT_ALL / PLT_CHECK_SYM_ONE
- * @param symbol
- * @return
+ * 遍历全部已加载 so 按符号名查找(前向声明见 plt_dlsym 上方)
  */
-int dl_iterate_phdr_symbol(Symbol *symbol) {
+static int dl_iterate_phdr_symbol(Symbol *symbol) {
     int result;
 #ifdef DEBUG_PLT
     LOGI("start dl_iterate_phdr: %s", symbol->symbol_name);
