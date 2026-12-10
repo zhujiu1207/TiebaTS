@@ -92,7 +92,11 @@ jclass fake_FindClass(JNIEnv *env, const char *name) {
 }
 
 void on_library_loaded(const char *name, void *handle) {
-    // 放行逻辑在 fake_FindClass 内用返回地址动态判定, 无需在此登记
+    // 放行逻辑在 fake_FindClass 内用返回地址动态判定, 无需在此登记。
+    // 保留空实现而非 return nullptr: 框架对两者等价接受, 但非空回调让
+    // "本模块已接管库加载回调"在 native_init 的返回值上显式可见
+    (void) name;
+    (void) handle;
 }
 
 // ---------------------------------------------------------------- 崩溃捕获 JNI

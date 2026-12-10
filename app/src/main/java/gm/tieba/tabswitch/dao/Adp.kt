@@ -56,7 +56,9 @@ object Adp : XposedContext() {
     private fun refreshCache() {
         // 22.11 移除了 tbclient.ForumRecommend.DataRes: 类不存在时直接跳过,
         // 避免每个进程启动都抛一次 ClassNotFoundError(噪音 + 反射开销);
-        // like_forum 缓存由 FollowFilter 的 HTTP 兜底刷新
+        // like_forum 缓存由 FollowFilter 的 HTTP 兜底刷新。
+        // 22.15.5.0 复测(2026-12-07 dex 层)该嵌套类仍不存在, 本守卫属长期
+        // 有意死兼容腿——若未来宿主复活该类, 形状/钩点自然接管, 勿删守卫
         if (XposedHelpers.findClassIfExists("tbclient.ForumRecommend.DataRes\$Builder", sClassLoader) == null) {
             return
         }

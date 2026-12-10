@@ -175,6 +175,16 @@ internal object LotteryPoisonGuard {
     // 预览推进的"消息时间>房间时间戳"门槛把全部真消息拒之门外。清零被毒行的 timestamp，
     // 房间信息随下一次同步按真实消息重建；latest_msg_id（已读游标）绝不清零，
     // 配合多播入口的毒消息拦截不再复毒
+    // 清零被毒 timestamp 的 SQL 单一事实源(2026-12-07 收敛: OneKeyLottery
+    // .getGroupRooms 发送前修复与这里共用)。"只清 timestamp、latest_msg_id
+    // (已读游标)绝不清零"的约束在此一处维护
+    internal fun clearPoisonedTimestamp(db: android.database.sqlite.SQLiteDatabase, uid: Long, cutoff: Long) {
+        db.execSQL(
+            "UPDATE tb_group_chat_room_$uid SET timestamp = 0 " +
+                "WHERE timestamp > $cutoff"
+        )
+    }
+
     internal fun repairPoisonedRoomTimestamps(context: android.content.Context) {
         val now = System.currentTimeMillis()
         // 节流用 getAndUpdate 原子认领: 判断由主线程派生的线程体执行, 先读后写的
@@ -192,10 +202,7 @@ internal object LotteryPoisonGuard {
                 ).use { db ->
                     // 只清 timestamp：latest_msg_id 是"清除未读"上报服务端的已读游标（16 位微秒
                     // 级消息 id），清零会让服务端判定全部消息未读，游标一旦写坏随清理/同步自我延续
-                    db.execSQL(
-                        "UPDATE tb_group_chat_room_$uid SET timestamp = 0 " +
-                            "WHERE timestamp > $cutoff"
-                    )
+                    clearPoisonedTimestamp(db, uid.toLongOrNull() ?: return@use, cutoff)
                 }
             }
         }

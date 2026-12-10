@@ -47,6 +47,24 @@ object Fs9Api : XposedContext() {
     private val mapAccessors =
         java.util.concurrent.ConcurrentHashMap<Class<*>, List<(Any) -> Map<*, *>?>>(16)
 
+    // "类中声明的首个 String 返回方法"按类缓存(2026-12-07 单点化): Purge 的
+    // sidewayMethodCache(synchronized+HashMap)与 PurgeAdFeedCards 的
+    // fallbackKeyMethods(CHM+哨兵)逐行同构, 收敛为 CHM+哨兵单份(免锁热路径);
+    // 两调用方语义完全一致(首个 String 无参方法, 解析失败负缓存)
+    private val firstStringMethods = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>(16)
+    private val NO_METHOD = Any()
+
+    internal fun firstStringMethod(clazz: Class<*>): Method? {
+        firstStringMethods[clazz]?.let { cached ->
+            return if (cached === NO_METHOD) null else cached as Method
+        }
+        val md = runCatching {
+            clazz.declaredMethods.firstOrNull { it.returnType == String::class.java }
+        }.getOrNull()?.apply { isAccessible = true }
+        firstStringMethods[clazz] = md ?: NO_METHOD
+        return md
+    }
+
     fun resolveListFields(clazz: Class<*>): List<Field> {
         dataListFields[clazz]?.let { return it }
         val out = ArrayList<Field>(4)

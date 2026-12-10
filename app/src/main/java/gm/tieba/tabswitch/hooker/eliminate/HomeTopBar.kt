@@ -110,27 +110,17 @@ class HomeTopBar : XposedContext(), IHooker {
             // hook() 其后全部注册点
         }
 
-        // 22.11+: TripleSlotFlexLayout 每次 onLayout 都会重排三段Slot, 在其后持续保持隐藏
-        try {
-            hookAfterMethod(
-                "com.baidu.tieba.homepage.view.TripleSlotFlexLayout",
-                "onLayout",
-                Boolean::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            ) { param ->
-                val layout = param.thisObject as View
-                enforceSlotsHiddenIn(layout)
-                if (mHideLive) {
-                    hideLiveTabInStrip(layout)
-                }
-                if (mHideSidebar) {
-                    lockHomeDrawer(layout)
-                }
+        // 22.11+: TripleSlotFlexLayout 每次 onLayout 都会重排三段Slot, 在其后持续保持隐藏。
+        // 钩点已收敛到 RightSlotLocator 单钩多路分发(2026-12-07): 与 FragmentTab 的
+        // write_thread 共用单次注册, hide_sidebar/hide_gamepad 同开时不再每帧双派发
+        RightSlotLocator.registerOnLayoutConsumer { layout ->
+            enforceSlotsHiddenIn(layout)
+            if (mHideLive) {
+                hideLiveTabInStrip(layout)
             }
-        } catch (ignored: Throwable) {
+            if (mHideSidebar) {
+                lockHomeDrawer(layout)
+            }
         }
 
         if (mHideSidebar) {
@@ -298,9 +288,12 @@ class HomeTopBar : XposedContext(), IHooker {
                     hideLiveTabInStrip(layout)
                 }
 
-                // 布局变化时保持隐藏(仅在实际可见时设置GONE, 不会造成循环布局)
+                // 布局变化时保持隐藏(仅在实际可见时设置GONE, 不会造成循环布局)。
+                // 不捕获 Slot 快照(2026-12-07): 闭包持有旧 Slot 强引用, Slot 被宿主
+                // 重建后监听器只对脱离窗口的旧视图做无效功。改走 resolveSlots 的
+                // 挂载校验缓存——与 onLayout 钩子同一数据源, 旧 Slot 失联即重新查找
                 layout.viewTreeObserver.addOnGlobalLayoutListener {
-                    enforceSlotsHidden(leftSlot, rightSlot)
+                    resolveSlots(layout)?.let { (l, r) -> enforceSlotsHidden(l, r) }
                     if (hideSidebar && !drawerLocked) {
                         drawerLocked = lockHomeDrawer(layout)
                     }

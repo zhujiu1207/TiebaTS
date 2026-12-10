@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.RelativeLayout
 import android.widget.ScrollView
 import gm.tieba.tabswitch.bridge.XposedBridge
@@ -21,16 +22,19 @@ import gm.tieba.tabswitch.Constants.strings
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.Preferences.getAll
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
+import gm.tieba.tabswitch.dao.Preferences.getString
 import gm.tieba.tabswitch.dao.Preferences.getIsAutoSignEnabled
 import gm.tieba.tabswitch.dao.Preferences.getIsEULAAccepted
 import gm.tieba.tabswitch.dao.Preferences.putAutoSignEnabled
 import gm.tieba.tabswitch.dao.Preferences.putBoolean
+import gm.tieba.tabswitch.dao.Preferences.putString
 import gm.tieba.tabswitch.dao.Preferences.putEULAAccepted
 import gm.tieba.tabswitch.dao.SettingsBackup
 import gm.tieba.tabswitch.hooker.TSPreferenceHelper.PreferenceLayout
 import gm.tieba.tabswitch.hooker.TSPreferenceHelper.SwitchButtonHolder
 import gm.tieba.tabswitch.dao.ThreadSnapshotStore
 import gm.tieba.tabswitch.hooker.TSPreferenceHelper.createButton
+import gm.tieba.tabswitch.hooker.add.CustomFontSize
 import gm.tieba.tabswitch.hooker.add.ThreadSnapshot
 import gm.tieba.tabswitch.hooker.deobfuscation.DeobfuscationHelper.getTbVersion
 import gm.tieba.tabswitch.hooker.deobfuscation.Matcher
@@ -665,6 +669,20 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         }
         preferenceLayout.addView(homeTopTabSwitch)
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏游戏手柄", "hide_gamepad", SwitchButtonHolder.TYPE_SWITCH))
+        // 开启时 Toast 提示局限: 服务端下发 webview_data 的帖(带"疑似含AI内容"
+        // 标记等场景)第一楼整体由 H5 渲染, 互动栏是 WebView 内 DOM, 原生钩点打不到。
+        // setOnButtonClickListener 会替换默认点击处理, 切换须在此显式做
+        // (按偏好目标态 turnOn/turnOff, 与 TYPE_SWITCH 默认处理器同口径);
+        // 仅"关→开"时补 Toast 提示
+        val hidePbInteractBar = SwitchButtonHolder(activity, "隐藏帖内互动栏", "hide_pb_interact_bar", SwitchButtonHolder.TYPE_SWITCH)
+        hidePbInteractBar.setOnButtonClickListener { _ ->
+            val turningOn = !getBoolean("hide_pb_interact_bar")
+            hidePbInteractBar.turnSafely(turningOn)
+            if (turningOn) {
+                showTbToast("注意：对疑似含AI内容帖子无效", TbToast.LENGTH_LONG)
+            }
+        }
+        preferenceLayout.addView(hidePbInteractBar)
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏消息页群聊横幅", "purge_chat_float", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏吧页面签到弹窗", "hide_sign_popup", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "折叠吧内置顶区", "fold_top_card_view", SwitchButtonHolder.TYPE_SWITCH))
@@ -763,6 +781,38 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
 
         preferenceLayout.addView(SwitchButtonHolder(activity, "弹窗自由复制", "select_clipboard", SwitchButtonHolder.TYPE_SWITCH))
 
+        // 修改楼中楼排序: 开启时弹二级选择弹窗让用户选默认排序(最早/最晚),
+        // 关闭走默认切换。默认序存独立字符串键 sub_pb_latest_sort_default
+        // ("early"/"latest", 缺省 earliest), 由 SubPbLatestSort hooker 注入 JS 时读取
+        val subPbLatestSort = SwitchButtonHolder(activity, "修改楼中楼排序", "sub_pb_latest_sort", SwitchButtonHolder.TYPE_SWITCH)
+        subPbLatestSort.setOnButtonClickListener { _ ->
+            if (!getBoolean("sub_pb_latest_sort")) {
+                val alert = AlertDialog.Builder(
+                    activity,
+                    getDialogTheme(getContext())
+                )
+                    .setTitle("选择默认排序")
+                    .setSingleChoiceItems(arrayOf("最早", "最晚"), if (getString("sub_pb_latest_sort_default") == "latest") 1 else 0) { dialog, which ->
+                        putString("sub_pb_latest_sort_default", if (which == 1) "latest" else "early")
+                        putBoolean("sub_pb_latest_sort", true)
+                        dialog.dismiss()
+                        // 同自动签到确认弹窗路径: 反射漂移时降级提示, 不击穿宿主主线程
+                        subPbLatestSort.turnSafely(true)
+                    }
+                    .setNegativeButton(activity.getString(android.R.string.cancel)) { dialog, _ ->
+                        dialog.dismiss()
+                        // 用户取消视为放弃开启: 开关弹回关闭态, 偏好不落盘
+                        subPbLatestSort.turnSafely(false, toastOnFailure = false)
+                    }
+                    .create()
+                alert.show()
+                fixAlertDialogWidth(alert)
+            } else {
+                subPbLatestSort.turnSafely()
+            }
+        }
+        preferenceLayout.addView(subPbLatestSort)
+
         // 自定义评论图标: 打开开关先弹配置弹窗, 保存后才开启并生效
         val commentToolbar = SwitchButtonHolder(activity, "自定义评论图标", "comment_toolbar", SwitchButtonHolder.TYPE_SWITCH)
         commentToolbar.setOnButtonClickListener { _ ->
@@ -778,7 +828,23 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
 
         preferenceLayout.addView(SwitchButtonHolder(activity, "浏览历史增加搜索", "history_cache", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "吧内页面默认最新", "frs_tab", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "楼中楼时间排序更改", "sub_pb_latest_sort", SwitchButtonHolder.TYPE_SWITCH))
+
+        // 自定义字体大小: 开启时弹配置弹窗(标题/正文/回复/楼中楼二级窗口
+        // 字号滑条), 保存后开启; 关闭走默认切换。hooker 按 custom_font_size
+        // 键注册(activeHookerKeys), 字号回调实时读偏好。
+        // 置于"吧内页面默认最新"之后: 功能域同属帖子浏览体验, 就近聚合
+        val customFontSize2 = SwitchButtonHolder(activity, "自定义帖内字体大小", CustomFontSize.KEY_SWITCH, SwitchButtonHolder.TYPE_SWITCH)
+        customFontSize2.setOnButtonClickListener { _ ->
+            if (!getBoolean(CustomFontSize.KEY_SWITCH)) {
+                CustomFontSize.showConfigDialog(activity) {
+                    // 同自动签到确认弹窗路径: 反射漂移时降级提示, 不击穿宿主主线程
+                    customFontSize2.turnSafely(true, toastOnFailure = false)
+                }
+            } else {
+                customFontSize2.turnSafely()
+            }
+        }
+        preferenceLayout.addView(customFontSize2)
         preferenceLayout.addView(SwitchButtonHolder(activity, "消息起始页面改为通知", "msg_center_tab", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "长按下载保存全部图片", "save_images", SwitchButtonHolder.TYPE_SWITCH))
 

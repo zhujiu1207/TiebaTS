@@ -79,31 +79,48 @@ class FollowFilter : XposedContext(), IHooker {
                 val forums = followList() ?: return@hookAfterMethod
                 // Builder 类按缓存复用: 每条推荐响应解码都触发, findClass 的
                 // 字符串键查找不值得逐次重复(解析失败 lazy 会重试)
-                val builderClass = sPersonalizedBuilderClass ?: return@hookAfterMethod
-                val builder = XposedHelpers.newInstance(builderClass, dataRes)
+                // 解析失败(类漂移)时该兜底通道全程无日志直通最难排查, 记一次留痕
+                // (与上方 build 钩点注册失败的双写口径对齐; 只记一次防刷屏)
+                val builderClass = sPersonalizedBuilderClass ?: run {
+                    if (sBuilderMissingLogged.compareAndSet(false, true)) {
+                        logBoth("FollowFilter: Personalized.DataRes\$Builder 解析失败, decodeInBackGround 兜底失效")
+                    }
+                    return@hookAfterMethod
+                }
+                // Builder 延迟构造(2026-12-07): 先扫描两列表得出 changed, 命中才
+                // 反射构造 Builder——无命中的常态路径不再白付一次 newInstance +
+                // Wire 拷贝(与上方 build 钩点"无命中不写回"口径一致)
                 var changed = false
+                var filteredThreadList: List<*>? = null
+                var keptCards: List<*>? = null
                 val threadList = XposedHelpers.getObjectField(dataRes, "thread_list") as? List<*>
                 if (threadList != null) {
                     val filtered = filterThreadList(threadList, forums)
                     if (filtered.size != threadList.size) {
-                        XposedHelpers.setObjectField(builder, "thread_list", filtered)
+                        filteredThreadList = filtered
                         changed = true
                     }
                 }
                 // 吧推荐卡(吧头+热帖预览, 带+关注按钮): 内含明确未关注的吧才整卡丢弃。
                 val cardForum = XposedHelpers.getObjectField(dataRes, "card_forum") as? List<*>
                 if (!cardForum.isNullOrEmpty()) {
-                    val keptCards = filterCardForum(cardForum, forums)
-                    if (keptCards.size != cardForum.size) {
-                        XposedHelpers.setObjectField(builder, "card_forum", keptCards)
+                    val kept = filterCardForum(cardForum, forums)
+                    if (kept.size != cardForum.size) {
+                        keptCards = kept
                         changed = true
                     }
                 }
-                if (changed) {
-                    XposedHelpers.setObjectField(
-                        param.thisObject, "resultData", XposedHelpers.callMethod(builder, "build", true)
-                    )
+                if (!changed) return@hookAfterMethod
+                val builder = XposedHelpers.newInstance(builderClass, dataRes)
+                filteredThreadList?.let {
+                    XposedHelpers.setObjectField(builder, "thread_list", it)
                 }
+                keptCards?.let {
+                    XposedHelpers.setObjectField(builder, "card_forum", it)
+                }
+                XposedHelpers.setObjectField(
+                    param.thisObject, "resultData", XposedHelpers.callMethod(builder, "build", true)
+                )
             }
         } catch (ignored: Throwable) {
         }
@@ -135,6 +152,9 @@ class FollowFilter : XposedContext(), IHooker {
         runCatching { findClass("tbclient.Personalized.DataRes\$Builder") }.getOrNull()
     }
 
+    // Builder 解析失败只记一次的标志(见 decodeInBackGround 兜底分支)
+    private val sBuilderMissingLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+
     // 首页推荐适配器判别: HomeTemplateAdapter 是 FeedTemplateAdapter 唯一
     // 的首页子类, 基类入口(L/P/R/setList)只对它放行过滤。
     // homeAdapterResolved 区分"未解析"与"解析失败": 只判 null 时, 类不存在的
@@ -161,11 +181,10 @@ class FollowFilter : XposedContext(), IHooker {
     }
 
     // 模板卡参数载体(22.12=mr9/us9, 22.13=ds9/lt9): f() 与 c().a() 两个槽位, 取 forum_name
-    // (类名随版本轮换, 解析共享于 CardParamsApi)
-    private fun resolveMr9(): Boolean = CardParamsApi.resolve()
+    // (类名随版本轮换, 解析共享于 CardParamsApi; resolveMr9 转发包装已内联, 2026-12-07)
 
     private fun cardForumName(item: Any): String? {
-        if (!resolveMr9() || !CardParamsApi.isParamItem(item)) return null
+        if (!CardParamsApi.resolve() || !CardParamsApi.isParamItem(item)) return null
         val fName = mapForumName(CardParamsApi.fMap(item))
         if (fName != null) return fName
         return mapForumName(CardParamsApi.cHolderMap(item))
@@ -233,40 +252,29 @@ class FollowFilter : XposedContext(), IHooker {
         }
     }
 
-    // 模板卡数据项接口 (22.12=nt9/fs9, 22.13=eu9): b()=卡片键, d()=载荷(共享 Fs9Api)
-    private fun resolveCardMethods(): Boolean = Fs9Api.resolve()
-
-    private fun cardKey(item: Any?): String? {
-        return Fs9Api.cardKey(item)
-    }
-
-    // 载荷类实例的 List 字段(含继承), 共享缓存见 Fs9Api.resolveListFields
-    private fun resolveListFields(clazz: Class<*>): List<java.lang.reflect.Field> =
-        Fs9Api.resolveListFields(clazz)
-
     // 合成卡载荷内的吧名(两个参数槽位皆空的吧头卡): 内层 feed_head 组件
     // (吧头, FeedHeadComponent.main_data 符号内 FeedKV/文本)、feed_enter_forum
     // 组件(ThreadRecommendInfo), 或内层 ThreadInfo 预览的 fname 字段
     private fun payloadForumName(item: Any): String? {
         // gs9 族聚合卡不是 mr9, 卡参数经无参 Map 方法(rg9/i().a())暴露,
         // 与 HotPostFilter 内层 card_type 探测同路, 先查对象自身参数映射
-        for (accessor in resolveMapAccessors(item.javaClass)) {
+        for (accessor in Fs9Api.resolveMapAccessors(item.javaClass)) {
             val map = runCatching { accessor(item) }.getOrNull() ?: continue
             mapForumName(map)?.let { return it }
         }
-        if (!resolveCardMethods()) return null
+        if (!Fs9Api.resolve()) return null
         val payload = runCatching { Fs9Api.cardPayload(item) }.getOrNull() ?: return null
         readStringField(payload, "forum_name")?.let { return it }
         readStringField(payload, "fname")?.let { return it }
-        for (accessor in resolveMapAccessors(payload.javaClass)) {
+        for (accessor in Fs9Api.resolveMapAccessors(payload.javaClass)) {
             val map = runCatching { accessor(payload) }.getOrNull() ?: continue
             mapForumName(map)?.let { return it }
         }
-        for (field in resolveListFields(payload.javaClass)) {
+        for (field in Fs9Api.resolveListFields(payload.javaClass)) {
             val inner = runCatching { field.get(payload) as? List<*> }.getOrNull() ?: continue
             for (element in inner) {
                 if (element == null) continue
-                when (cardKey(element)) {
+                when (Fs9Api.cardKey(element)) {
                     "feed_enter_forum" -> {
                         val rec = runCatching { Fs9Api.cardPayload(element) }.getOrNull()
                         if (rec != null) readStringField(rec, "forum_name")?.let { return it }
@@ -282,7 +290,7 @@ class FollowFilter : XposedContext(), IHooker {
                 readStringField(element, "forum_name")?.let { return it }
                 readStringField(element, "fname")?.let { return it }
                 // 内层元素(BaseCardInfo 族)的参数映射探测
-                for (accessor in resolveMapAccessors(element.javaClass)) {
+                for (accessor in Fs9Api.resolveMapAccessors(element.javaClass)) {
                     val map = runCatching { accessor(element) }.getOrNull() ?: continue
                     mapForumName(map)?.let { return it }
                 }
@@ -291,20 +299,15 @@ class FollowFilter : XposedContext(), IHooker {
         return null
     }
 
-    // 对象上无参 Map 返回值方法取值器(含一级对象字段的方法), 共享缓存见
-    // Fs9Api.resolveMapAccessors
-    private fun resolveMapAccessors(clazz: Class<*>): List<(Any) -> Map<*, *>?> =
-        Fs9Api.resolveMapAccessors(clazz)
-
     // 吧头组件取吧名: 先看符号 business_info/log_info 内 FeedKV(key=forum_name
     // /fname), 再兜底取符号文本(吧头主文本即吧名, 以"吧"结尾且不超长才采信,
     // 避免"+关注"/时间戳等文案误当吧名)
     private fun feedHeadForumName(head: Any): String? {
-        for (field in resolveListFields(head.javaClass)) {
+        for (field in Fs9Api.resolveListFields(head.javaClass)) {
             val symbols = runCatching { field.get(head) as? List<*> }.getOrNull() ?: continue
             for (symbol in symbols) {
                 if (symbol == null) continue
-                for (kvField in resolveListFields(symbol.javaClass)) {
+                for (kvField in Fs9Api.resolveListFields(symbol.javaClass)) {
                     val kvs = runCatching { kvField.get(symbol) as? List<*> }.getOrNull() ?: continue
                     for (kv in kvs) {
                         if (kv == null) continue

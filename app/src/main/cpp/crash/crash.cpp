@@ -188,13 +188,21 @@ static int ts_hex(uint64_t value, char *out) {
     return 2 + n;
 }
 
-// 追加到缓冲, 返回新的偏移; 空间不足时停止追加但保持 NUL 结尾
-static int ts_append(char *buf, int off, const char *src, int srcLen) {
-    for (int i = 0; i < srcLen && off < TS_BUF - 2; ++i) {
+// 追加到缓冲, 返回新的偏移; 空间不足时停止追加但保持 NUL 结尾。
+// cap 显式传缓冲尺寸: 默认 TS_BUF 仅适用于主日志缓冲——事件槽(TsEvent.text,
+// TS_EV_LEN=96)等小缓冲若误用默认上界, 写界检查形同虚设, 故要求调用方
+// 显式声明目标缓冲大小, 契约由签名固化而非调用方纪律
+static int ts_append_cap(char *buf, int off, const char *src, int srcLen, int cap) {
+    for (int i = 0; i < srcLen && off < cap - 1; ++i) {
         buf[off++] = src[i];
     }
     buf[off] = '\0';
     return off;
+}
+
+// 主日志缓冲(TS_BUF)专用便捷包装, 保持既有调用点签名不变
+static int ts_append(char *buf, int off, const char *src, int srcLen) {
+    return ts_append_cap(buf, off, src, srcLen, TS_BUF);
 }
 
 // 追加 C 字符串。长度在调用方算好, 直接从这里的内存读, 不做二次拷贝
@@ -347,7 +355,9 @@ static uint64_t ts_thread_cpu_ns(int tid) {
     }
     if (lastParen == nullptr || lastParen[1] != ' ') return 0;
     p = lastParen + 2;
-    // 跳过 state 与 ppid..cutime/cstime 共 11 个字段, 落到 utime
+    // 跳过 state..cmajflt 共 11 个字段(第 3-13 字段, 即 state/ppid/pgrp/sid/
+    // tty_nr/tpgid/flags/minflt/cminflt/majflt/cmajflt), 落到第 14 字段 utime;
+    // cutime/cstime 是第 16/17 字段, 在 utime/stime 之后由下方逐字段读取
     for (int field = 1; field <= 11; ++field) {
         while (*p == ' ') ++p;
         if (*p == '\0') return 0;
@@ -413,7 +423,10 @@ static void ts_push_event(const char *tag, const char *detail) {
     // 先清 seq, 让读者知道该槽正在被改写
     __atomic_store_n(&ev->seq, 0ULL, __ATOMIC_RELAXED);
     int off = 0;
-    if (tag != nullptr) off = ts_append(ev->text, off, tag, (int) strnlen(tag, TS_EV_LEN - 1));
+    // 事件槽按 TS_EV_LEN 界写入(ts_append_cap 显式传 cap): 旧的 TS_BUF-2 上界
+    // 对 96 字节槽位无保护, 界内性此前依赖调用方先 strnlen 限长的纪律
+    if (tag != nullptr)
+        off = ts_append_cap(ev->text, off, tag, (int) strnlen(tag, TS_EV_LEN - 1), TS_EV_LEN);
     if (detail != nullptr && off < TS_EV_LEN - 4) {
         ev->text[off++] = ':';
         ev->text[off++] = ' ';
@@ -690,7 +703,11 @@ static void *ts_watchdog_main(void *arg) {
         // 与"疑似冻结"分支一致, 由超长墙钟兜底覆盖, 不误杀
         uint64_t cpuEnter = __atomic_load_n(&g_handler_cpu_enter_ns, __ATOMIC_ACQUIRE);
         uint64_t cpuNow = ts_thread_cpu_ns(tid);
-        bool spinning = cpuEnter != 0 && cpuNow != 0 &&
+        // cpuNow > cpuEnter 前置: tid 被复用/登记错乱时 cpuNow 可能小于基线,
+        // 无符号减法会下溢成巨数恒过 1s 阈值, 把"基线错配"误判成真自旋,
+        // 对健康线程提前补投 SIGABRT(经 ts_chain 成真崩溃)。下溢归入
+        // "CPU 无涨幅"分支, 由超长墙钟兜底覆盖, 与 0 基线同口径
+        bool spinning = cpuEnter != 0 && cpuNow != 0 && cpuNow > cpuEnter &&
                         cpuNow - cpuEnter >= TS_WATCHDOG_CPU_SPIN_NS;
         if (!spinning && stuckMs < (uint64_t) TS_WATCHDOG_BLOCKED_TIMEOUT_MS) {
             // 疑似系统冻结/纯阻塞: 跳过杀链等待解冻, 诊断行只发一次防刷屏
@@ -751,11 +768,14 @@ static void *ts_watchdog_main(void *arg) {
 }
 
 static void ts_handler(int sig, siginfo_t *info, void *ucontext) {
-    // 递归保护: 处理器自身出错时不再尝试记录, 直接交给旧处理器;
-    // 记录条数上限: 超限后跳过 unwind/落盘, 只链回旧处理器
-    if (g_in_handler == 0 &&
+    // 递归保护: 处理器内部再次触发同一信号时直接放行, 避免死循环
+    // 抢占式登记(__atomic_exchange, 与 g_installed 同范式): 原先的
+    // check-then-act 非原子, 两线程同微秒窗口崩溃时都会通过检查并并发写
+    // g_handler_tid/cpu_enter_ns 登记字段, 看门狗可能把 SIGABRT 补投给
+    // 健康线程。exchange 抢占失败(=已有处理器在跑)直接链回旧处理器,
+    // 与"递归保护/记录超限"同一出口
+    if (__atomic_exchange_n(&g_in_handler, 1, __ATOMIC_ACQ_REL) == 0 &&
         __atomic_load_n(&g_logged, __ATOMIC_RELAXED) < TS_MAX_LOGGED) {
-        g_in_handler = 1;
         // 看门狗登记(见 g_handler_* 注释): 先清阶段、登记线程/信号、最后
         // 写入进入时刻让看门狗开始计时。enter 用单调钟——watchdog 以
         // ts_mono_ms()-enter 求 stuckMs, 两端必须同源(REALTIME 混入会因
@@ -804,10 +824,12 @@ static void ts_handler(int sig, siginfo_t *info, void *ucontext) {
             ts_dump_backtrace(buf, &off);
         }
         ts_emit(buf, off);
-        // 注销看门狗登记: 先清 enter(0 = 无活跃处理器)再清 in_handler
+        // 注销看门狗登记: 先清 enter(0 = 无活跃处理器)再释放 in_handler。
+        // 释放序 store 对齐入口的 ACQ_REL exchange: 保证登记字段的写入
+        // (tid/sig/enter)对下一个进入处理器的线程/看门狗可见后才放行
         __atomic_store_n(&g_handler_enter_ms, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_handler_cpu_enter_ns, 0, __ATOMIC_RELAXED);
-        g_in_handler = 0;
+        __atomic_store_n(&g_in_handler, 0, __ATOMIC_RELEASE);
     }
     ts_chain(sig, info, ucontext);
 }

@@ -81,6 +81,18 @@ class FreezeHotUpdate : XposedContext(), IHooker {
         "isCommentSectionRenovationD"
     )
 
+    // H5 离线包版本管理类轮换链(gh8 同型轮换): 钩点7(offline_download)与
+    // 钩点8(purgeOfflineBundles)共用单一事实源(2026-12-07 收敛两份逐字
+    // 重复数组)——新版本漂移改这一处即可
+    private val OFFLINE_REPO_CLASSES = arrayOf(
+        "com.baidu.tieba.nq8",   // 22.15.5.0
+        "com.baidu.tieba.gh8",   // 22.15
+        "com.baidu.tieba.kg8",   // 22.14
+        "com.baidu.tieba.jg8",   // 22.13
+        "com.baidu.tieba.uf8",   // 22.12
+        "com.baidu.tieba.oe8"    // 22.11
+    )
+
     override fun hook() {
         // 通道 ID（RequestParams.Channel.channelId 的原值，PMS 云控协议字符串常量：
         // ApsConstants.TYPE_ANDROID_PLUGIN="116" 与 ze/ke 构造器字面量实证；
@@ -238,15 +250,9 @@ class FreezeHotUpdate : XposedContext(), IHooker {
         // 方法名 g + 唯一参数 Map。误伤边界：gh8 各版本主 dex 里 g 唯一
         // （a~z 单字母命名空间下 g 只此一处）。
         hookSafely("FreezeHotUpdate", "offline_download") {
-            val offlineRepos = arrayOf(
-                "com.baidu.tieba.nq8",   // 22.15.5.0
-                "com.baidu.tieba.gh8",   // 22.15
-                "com.baidu.tieba.kg8",   // 22.14
-                "com.baidu.tieba.jg8",   // 22.13
-                "com.baidu.tieba.uf8",   // 22.12
-                "com.baidu.tieba.oe8"    // 22.11
-            )
-            offlineRepos.forEach { className ->
+            // 与 purgeOfflineBundles 共用同一份轮换表(OFFLINE_REPO_CLASSES
+            // 单一事实源, 2026-12-07 收敛两份逐字重复)
+            OFFLINE_REPO_CLASSES.forEach { className ->
                 runCatching {
                     val clazz = findClass(className)
                     var hooked = 0
@@ -322,12 +328,8 @@ class FreezeHotUpdate : XposedContext(), IHooker {
      * 写的是宿主自己的偏好文件，无需 root。
      */
     private fun purgeOfflineBundles() {
-        // b) 内存版本表清空（gh8 轮换链候选，与钩点7 同表）
-        val repos = arrayOf(
-            "com.baidu.tieba.nq8", "com.baidu.tieba.gh8", "com.baidu.tieba.kg8",
-            "com.baidu.tieba.jg8", "com.baidu.tieba.uf8", "com.baidu.tieba.oe8"
-        )
-        for (className in repos) {
+        // b) 内存版本表清空（gh8 轮换链候选, 共享 OFFLINE_REPO_CLASSES）
+        for (className in OFFLINE_REPO_CLASSES) {
             runCatching {
                 val clazz = findClass(className)
                 val inst = XposedHelpers.callStaticMethod(clazz, "o")

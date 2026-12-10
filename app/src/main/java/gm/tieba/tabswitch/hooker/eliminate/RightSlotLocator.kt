@@ -92,4 +92,38 @@ internal object RightSlotLocator {
         }
         return slot
     }
+
+    // TripleSlotFlexLayout.onLayout 单钩多路分发点(2026-12-07 收敛: HomeTopBar
+    // 与 FragmentTab 此前各注册一次同签名钩点, hide_sidebar/hide_gamepad 与
+    // write_thread 同开时每帧双派发)。各 hooker 注册阶段回调本函数挂自己的
+    // 消费逻辑; 任一消费回调异常不影响其它消费者(逐点隔离)。消费者容器用
+    // COW: 注册发生在 hooker 注册阶段(主线程但可与其他 hooker 注册交错),
+    // 写少读每帧, 快照语义天然免锁
+    private val sOnLayoutConsumers =
+        java.util.concurrent.CopyOnWriteArrayList<(View) -> Unit>()
+
+    fun registerOnLayoutConsumer(consumer: (View) -> Unit) {
+        if (sOnLayoutHooked.compareAndSet(false, true)) {
+            runCatching {
+                gm.tieba.tabswitch.XposedContext.hookAfterMethod(
+                    "com.baidu.tieba.homepage.view.TripleSlotFlexLayout",
+                    "onLayout",
+                    Boolean::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                ) { param ->
+                    val layout = param.thisObject as? View ?: return@hookAfterMethod
+                    // COW 遍历即快照, 消费回调内再注册(理论不会)也安全
+                    for (consumer in sOnLayoutConsumers) {
+                        runCatching { consumer(layout) }
+                    }
+                }
+            }.onFailure { gm.tieba.tabswitch.logBoth("RightSlotLocator: onLayout 单钩注册失败 -- $it") }
+        }
+        sOnLayoutConsumers.add(consumer)
+    }
+
+    private val sOnLayoutHooked = java.util.concurrent.atomic.AtomicBoolean(false)
 }

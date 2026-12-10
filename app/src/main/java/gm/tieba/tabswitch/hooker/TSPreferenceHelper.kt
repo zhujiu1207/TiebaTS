@@ -82,6 +82,9 @@ internal fun TSPreferenceHelper.SwitchButtonHolder.turnSafely(
 
 object TSPreferenceHelper : XposedContext() {
 
+    // createTextView 曾被 2026-12-07 审查判死并删除: Kotlin 层确实零调用方,
+    // 但 TraceChecker.java(Java 文件)经 TSPreferenceHelper.createTextView 调用,
+    // findstr 仅扫 .kt 漏报——编译期抓到后已恢复。勿再删
     @JvmStatic
     fun createTextView(text: String?): TextView = TextView(getContext()).apply {
         this.text = text

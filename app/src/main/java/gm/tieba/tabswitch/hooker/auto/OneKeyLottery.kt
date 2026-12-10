@@ -876,12 +876,12 @@ class OneKeyLottery : XposedContext(), IHooker {
                     dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
                 ).use { db ->
                     // 先修复被毒消息污染的时间戳，再取频道列表，避免台账基准带上被毒房间
-                    // （只清 timestamp，latest_msg_id 是已读游标，见 LotteryPoisonGuard.repairPoisonedRoomTimestamps）
+                    // （SQL 走 LotteryPoisonGuard.clearPoisonedTimestamp 单一事实源:
+                    // 只清 timestamp, latest_msg_id 是已读游标绝不清零）
                     runCatching {
                         val cutoff = System.currentTimeMillis() + LOTTERY_FUTURE_POISON_TOLERANCE_MILLIS
-                        db.execSQL(
-                            "UPDATE tb_group_chat_room_$uid SET timestamp = 0 " +
-                                "WHERE timestamp > $cutoff"
+                        LotteryPoisonGuard.clearPoisonedTimestamp(
+                            db, uid.toLongOrNull() ?: return@use, cutoff
                         )
                     }
                     runCatching {

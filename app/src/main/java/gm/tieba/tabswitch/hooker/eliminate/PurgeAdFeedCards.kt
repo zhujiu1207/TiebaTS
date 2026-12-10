@@ -2,8 +2,6 @@ package gm.tieba.tabswitch.hooker.eliminate
 
 import gm.tieba.tabswitch.BuildConfig
 import gm.tieba.tabswitch.util.Logger
-import gm.tieba.tabswitch.util.findFirstMethodByExactReturnType
-import java.lang.reflect.Method
 
 // 信息流广告卡片 + 模板键诊断日志。从 PurgeAd 原文搬移（逐字保留注释），
 // 模板键判定与广告键集合（AD_KEYS）由主文件 PurgeAd 提供。
@@ -51,11 +49,8 @@ internal object PurgeAdFeedCards {
         }
     }
 
-    // 旧版本兜底的方法缓存: CHM + 哨兵(null 负缓存, PurgeAdPostPage.typeMethodCache
-    // 同范式)——此前 synchronized(HashMap) 在旧宿主上逐卡拿锁, 一旦走到该路径
-    // 就是首页滚动逐元素热路径
-    private val fallbackKeyMethods = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
-    private val NO_METHOD = Any()
+    // 旧版本兜底的方法缓存已收敛到 Fs9Api.firstStringMethod(2026-12-07 单点化:
+    // 与 Purge.sidewayMethod 逐行同构, CHM+哨兵免锁形态统一在共享层)
 
     private fun getTemplateKey(item: Any): String? {
         // 22.11+: 模板键接口 b(); 接口名随版本轮换(22.12 起为 nt9, 低版本为 fs9),
@@ -65,20 +60,10 @@ internal object PurgeAdFeedCards {
             return Fs9Api.cardKey(item)
         }
         // 旧版本兜底: 类中声明的首个 String 返回方法(同 Purge 的 sideway_card 判定)。
-        // 按类缓存(含"确无此方法"的哨兵负缓存): 候选接口均未解析时此路径落在
+        // 按类缓存含"确无此方法"的哨兵负缓存: 候选接口均未解析时此路径落在
         // 热路径上, 逐元素全方法表扫描会造成首页滚动反射放大
-        fallbackKeyMethods[item.javaClass]?.let { cached ->
-            return if (cached === NO_METHOD) null else (cached as Method).let {
-                runCatching { it.invoke(item) as? String }.getOrNull()
-            }
-        }
-        val md = runCatching { findFirstMethodByExactReturnType(item.javaClass, String::class.java) }.getOrNull()
-        if (md != null) {
-            fallbackKeyMethods[item.javaClass] = md
-            return runCatching { md.invoke(item) as? String }.getOrNull()
-        }
-        fallbackKeyMethods[item.javaClass] = NO_METHOD
-        return null
+        val md = Fs9Api.firstStringMethod(item.javaClass) ?: return null
+        return runCatching { md.invoke(item) as? String }.getOrNull()
     }
 
     // 22.11+: 推荐流为模板卡片体系(fs9), 卡片类型由模板键 fs9.b() 标识,

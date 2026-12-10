@@ -16,9 +16,9 @@
     //    floor.naRequest 的响应条目缺回复上下文字段, 宿主模板会把根回复
     //    渲染成"空名+冒号"(同帖 A/B 实证, 见 bridgeSupplementalRefresh
     //    上方注释), 应用自构请求的响应始终干净; 升/降序全靠包装层重排
-    //    (服务端 sort 值不参与语义)。首屏补发=程序化点击一次原生"最早"
-    //    按钮。限制与 22.13 一致: 点过 tab 后分页追加的页只保证页内有序,
-    //    整体顺序不再保证。
+    //    (服务端 sort 值不参与语义)。首屏补发=程序化点击一次默认 tab 对应
+    //    的原生按钮。限制与 22.13 一致: 点过 tab 后分页追加的页只保证页内
+    //    有序, 整体顺序不再保证。
     // Vue2 宿主(12.x~22.13)上 __vue__ 探测可用, 走原有本地排序路径,
     // 桥接不会初始化。
     var bridgeMode = false;
@@ -40,8 +40,11 @@
     var driftStrikes = 0;
 
     var userInteracted = false;
-    // 当前应高亮的 tab: 'early' | 'latest'(默认"最早", 与原生默认激活态一致)
-    var selectedTab = 'early';
+    // 当前应高亮的 tab: 'early' | 'latest'。初值来自设置页二级弹窗选定的
+    // 默认序(Kotlin 注入层在脚本前置赋 window.__TS_DEFAULT_TAB__, 开关
+    // 开启时选择, 缺省/取值异常回退 'early'——旧版本用户升级后未重新选择
+    // 时行为不变, 与历史默认一致)
+    var selectedTab = (window.__TS_DEFAULT_TAB__ === 'latest') ? 'latest' : 'early';
     // 上轮见过的 lzlList 引用: H5 重载(下拉刷新/失败重试)会整体重建数组,
     // 引用变化即复位 userInteracted, 恢复自动排序(否则高亮与内容长期不符)
     var lastListRef = null;
@@ -271,11 +274,12 @@
     // .click() 原生按钮——请求仍由应用自己的代码路径构造, 参数必然兼容
 
     // 首屏补发: 桥接就绪可能晚于应用的首屏请求(响应已被消费、来不及重排,
-    // 首屏停留在服务端默认序), 程序化点击一次"最早"按钮补一次升序刷新,
-    // 请求走应用自己的代码路径, 保证打开浮层即为"最早"序; 若首屏请求尚未
-    // 发出, 本次点击与首屏的两次响应都会被包装层按当前语义(默认最早=升序)
-    // 重排, 结果一致。找不到按钮(极早期/结构漂移)时静默跳过——首屏保持
-    // 服务端默认序, 仅失去自动升序, 用户点 tab 仍可用。
+    // 首屏停留在服务端默认序), 程序化点击一次默认 tab 对应的原生按钮补一次
+    // 刷新, 请求走应用自己的代码路径, 保证打开浮层即为默认序(默认'最早'=升序,
+    // '最晚'=降序由包装层重排); 若首屏请求尚未发出, 本次点击与首屏的两次响应
+    // 都会被包装层按当前语义(默认 selectedTab)重排, 结果一致。找不到按钮
+    // (极早期/结构漂移)时静默跳过——首屏保持服务端默认序, 仅失去自动排序,
+    // 用户点 tab 仍可用。
     // 150ms 固定延时的真实语义(2026-11-25 真机"先改名后归位"感知归因):
     // 点早于 tab 行渲染会空转浪费唯一一次补发, 点晚则用户先看到胶囊压在
     // 改名后的"最晚"位再跳走——这里改为"桥接就绪后持续探测 tab 出现,
@@ -287,7 +291,12 @@
             var clicked = false;
             try {
                 var tabs = getTabs();
-                if (tabs && tabs.early) { tabs.early.click(); clicked = true; }
+                // 点默认 tab 对应按钮: 默认'最早'点改名后左侧按钮(tabs.early),
+                // 默认'最晚'点改名后右侧按钮(tabs.latest)——按钮已按改名后
+                // 文本定位, 点击触发的仍是应用自构请求(见上方注释第 3 条),
+                // 响应由包装层按 selectedTab 语义重排
+                var btn = tabs && (selectedTab === 'latest' ? tabs.latest : tabs.early);
+                if (btn) { btn.click(); clicked = true; }
             } catch (e) { clicked = true; }
             if (clicked || n >= 20) { clearInterval(timer); }
         }, 100);
@@ -446,10 +455,10 @@
             bridgeWrapRef = wrap;
             bridgeMode = true;
             // 首屏补发(程序化点击, 见 bridgeSupplementalRefresh): 请求由应用
-            // 自构, 响应经包装层按默认"最早"序重排。只发一次: 漂移拆桥重建
-            // 不重发——重建循环里每次补发=一次 reload(H5 短暂无响应, 真机
+            // 自构, 响应经包装层按默认 selectedTab 序重排。只发一次: 漂移拆桥
+            // 重建不重发——重建循环里每次补发=一次 reload(H5 短暂无响应, 真机
             // 表现"点不动")+一次幽灵点击覆盖用户刚选的 tab(2026-11-25 真机
-            // 回归实证), 首发已保证过升序, 重建后由包装层按 selectedTab 重排
+            // 回归实证), 首发已保证过默认序, 重建后由包装层按 selectedTab 重排
             if (!bridgeRefreshDone) {
                 bridgeRefreshDone = true;
                 bridgeSupplementalRefresh();
@@ -653,7 +662,7 @@
     }
 
     // H5 重载(下拉刷新/失败重试)会整体重建 lzlList 并还原原生热门序:
-    // 引用变化即复位交互态, 恢复自动"最早"排序与默认高亮,
+    // 引用变化即复位交互态, 恢复自动默认序排序与默认高亮,
     // 否则用户点过一次 tab 后, 重载页面的高亮与实际排序长期不符
     function detectListReload(vm) {
         try {
@@ -661,7 +670,7 @@
                 lastListRef = vm.lzlList;
                 if (userInteracted) {
                     userInteracted = false;
-                    selectedTab = 'early';
+                    selectedTab = (window.__TS_DEFAULT_TAB__ === 'latest') ? 'latest' : 'early';
                 }
             }
         } catch (e) { }
@@ -701,7 +710,8 @@
             setTimeout(poll, pollDelay());
             return;
         }
-        // 用户点击过 tab 之前保持"最早"序(与默认高亮的"最早"标签一致),
+        // 用户点击过 tab 之前保持默认序排序(与默认高亮的标签一致, 默认序由
+        // 设置页二级弹窗选择: '最早'=升序/'最晚'=降序),
         // H5 分页追加的新回复由下一轮轮询排好; 用户点击后不再自动干预
         // (H5 整体重载时 detectListReload 已复位交互态, 自动排序恢复)。
         // vm 探测用廉价哨兵先行过滤: 非楼中楼页每轮付两次 querySelectorAll 是纯浪费
@@ -710,7 +720,7 @@
             if (vm) {
                 detectListReload(vm);
                 if (!userInteracted) {
-                    sortByTime(vm, false);
+                    sortByTime(vm, selectedTab === 'latest');
                 }
             } else {
                 // 有排序 UI 却找不到 Vue2 组件实例: Vue3 页面(22.14+,

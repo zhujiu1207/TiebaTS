@@ -14,6 +14,7 @@ import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.Preferences.getString
 import gm.tieba.tabswitch.dao.Preferences.putString
 import gm.tieba.tabswitch.hooker.IHooker
+import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.dipToPx
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
 import gm.tieba.tabswitch.util.getDialogTheme
@@ -43,14 +44,20 @@ object CommentToolbar : XposedContext(), IHooker {
         }
         try {
             val barClass = findClass(EDITOR_BAR)
-            hookBeforeMethod(barClass, BUILD_ICONS_METHOD) { param ->
+            val buildIconsMethod = resolveBuildIconsMethod(barClass)
+            if (buildIconsMethod == null) {
+                // 候选名全落空(方法改名/删除): 模块日志无痕失效最难排查, 双写留痕
+                logBoth("CommentToolbar: $EDITOR_BAR 图标栏重建方法未命中候选名 ${BUILD_ICONS_CANDIDATES.contentToString()}, 功能放弃")
+                return
+            }
+            hookBeforeMethod(buildIconsMethod) { param ->
                 try {
                     reorderIcons(param.thisObject)
                 } catch (tr: Throwable) {
                     XposedBridge.log(tr)
                 }
             }
-            hookAfterMethod(barClass, BUILD_ICONS_METHOD) { param ->
+            hookAfterMethod(buildIconsMethod) { param ->
                 try {
                     enforceVisibility(param.thisObject as ViewGroup)
                 } catch (tr: Throwable) {
@@ -430,9 +437,30 @@ object CommentToolbar : XposedContext(), IHooker {
 
     const val CONFIG_KEY = "comment_toolbar_config"
 
+    // 图标栏重建方法解析: 候选名 + "无参 void"形状双重过滤, 解析结果按类缓存。
+    // 轮换链(22.11-22.15.1.1 五版无参 m() 均在 L219): 22.15.5.0 宿主把无参
+    // m() 改名 n()(EditorBar.java:256, 方法体与旧 m() 逐字同构: 按内部 List
+    // 顺序 addView 图标), m 名被新的 3 参槽位配置方法占用(m(d57,int,boolean)
+    // L249)。每版恒有两个 public 无参 void(m/n 与 r/s), 形状单独不唯一, 必须
+    // 候选名在前、形状只做版本兜底
+    private val BUILD_ICONS_CANDIDATES = arrayOf("m", "n")
+
+    private fun resolveBuildIconsMethod(barClass: Class<*>): java.lang.reflect.Method? {
+        for (name in BUILD_ICONS_CANDIDATES) {
+            val matches = runCatching {
+                barClass.declaredMethods.filter {
+                    it.name == name && it.parameterTypes.isEmpty() && it.returnType == Void.TYPE
+                }
+            }.getOrNull() ?: continue
+            if (matches.size == 1) {
+                return matches[0].apply { isAccessible = true }
+            }
+        }
+        return null
+    }
+
     // 22.11: 图标在 m() 中按内部列表顺序 attach
     private const val EDITOR_BAR = "com.baidu.tbadk.editortools.EditorBar"
-    private const val BUILD_ICONS_METHOD = "m"
 
     val LABELS = linkedMapOf(
         "voice" to "语音",

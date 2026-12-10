@@ -47,6 +47,12 @@ class AutoOpenSign : XposedContext(), IHooker {
             putOpenSignDate(cal[java.util.Calendar.DAY_OF_YEAR], cal[java.util.Calendar.YEAR])
             val main = android.os.Handler(android.os.Looper.getMainLooper())
             main.postDelayed({
+                // 延迟窗内页面已销毁/正在退出(宿主主动 finish 冷启动壳页等正常路径):
+                // 直接静默跳过, 不发起也不回滚——以已销毁 Activity 为 Context startActivity
+                // 会失败, 走 clearOpenSignDate() 回滚白耗一次"标记-回滚"循环(2026-12-07 补)
+                if (activity.isDestroyed || activity.isFinishing) {
+                    return@postDelayed
+                }
                 runCatching { openSignActivity(activity) }
                     .onFailure {
                         logBoth("AutoOpenSign 打开签到界面失败 -- $it")

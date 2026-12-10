@@ -35,6 +35,7 @@ import gm.tieba.tabswitch.hooker.add.SaveImages
 import gm.tieba.tabswitch.hooker.add.SelectClipboard
 import gm.tieba.tabswitch.hooker.add.SubPbLatestSort
 import gm.tieba.tabswitch.hooker.add.ThreadSnapshot
+import gm.tieba.tabswitch.hooker.add.CustomFontSize
 import gm.tieba.tabswitch.hooker.auto.AutoOpenSign
 import gm.tieba.tabswitch.hooker.auto.AutoSign
 import gm.tieba.tabswitch.hooker.auto.FrsTab
@@ -81,6 +82,7 @@ import gm.tieba.tabswitch.hooker.eliminate.PurgeEnter
 import gm.tieba.tabswitch.hooker.eliminate.PurgeChatFloat
 import gm.tieba.tabswitch.hooker.eliminate.PurgeMy
 import gm.tieba.tabswitch.hooker.eliminate.PurgeVideo
+import gm.tieba.tabswitch.hooker.eliminate.HidePbInteractBar
 import gm.tieba.tabswitch.hooker.eliminate.PurgeShareChatroom
 import gm.tieba.tabswitch.hooker.eliminate.RedTip
 import gm.tieba.tabswitch.hooker.eliminate.RemoveUpdate
@@ -418,11 +420,14 @@ class XposedInit : XposedContext() {
             // 路径(首次 install 已执行), 而不是恒为 unavailable
             NativeCrashGuard.install(getContext())
             NativeCrashGuard.mark("session-start", "tb=${DeobfuscationHelper.sCurrentTbVersion}")
+            // 偏好迁移: 旧版本遗留键/合并开关向现行结构收敛, 详见方法内逐段注释。
+            // 必须先于 logSessionStart(2026-12-07 修正): 会话头按 getAll() 快照过滤
+            // "已开启功能", 迁移在后会把即将被清理的旧键(transition_animation/hide/
+            // auto_deobf_* 等)虚列进升级后首个会话头, 下一次启动才干净
+            applyPreferenceMigrations(getAll())
+
             // 日志开关已开启时写一条环境信息(模块/贴吧版本、设备、已开启功能)
             if (Logger.isEnabled()) Logger.logSessionStart()
-
-            // 偏好迁移: 旧版本遗留键/合并开关向现行结构收敛, 详见方法内逐段注释
-            applyPreferenceMigrations(getAll())
 
             // Workaround to address an issue with LSPatch (unable to open personal homepage)
             // com.baidu.tieba.flutter.base.view.FlutterPageActivity must be instantiated by com.baidu.nps.hook.component.NPSComponentFactory
@@ -478,6 +483,7 @@ class XposedInit : XposedContext() {
                 ::RemoveUpdate,
                 ::FoldTopCardView,
                 ::PurgeShareChatroom,
+                ::HidePbInteractBar,
                 ::NotificationDetect,
                 ::OneKeyLottery,
                 ::PurgeVideo,
@@ -497,7 +503,8 @@ class XposedInit : XposedContext() {
                 ::SubPbLatestSort,
                 ::ThreadSnapshot,
                 ::AutoRefresh,
-                ::LowSpecMode
+                ::LowSpecMode,
+                ::CustomFontSize
             )
             val hookers: List<IHooker> = hookerProviders.mapNotNull { provider ->
                 try {

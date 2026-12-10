@@ -16,11 +16,7 @@ static jclass originalXposedClass;
 static inline void fill_java_lang_VMClassLoader(char v[]) {
     // java/lang/VMClassLoader
     // 模数在首次调用时确定后恒定(下列 else-if 死分支已删, 勿再"补回")
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 19;
-    }
+    const unsigned int m = 19;
 
     v[0x0] = 'n';
     v[0x1] = 'd';
@@ -53,11 +49,7 @@ static inline void fill_java_lang_VMClassLoader(char v[]) {
 
 static inline void fill_de_robv_android_xposed_XposedBridge(char v[]) {
     // de/robv/android/xposed/XposedBridge
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 31;
-    }
+    const unsigned int m = 31;
 
     v[0x0] = '`';
     v[0x1] = '`';
@@ -102,11 +94,7 @@ static inline void fill_de_robv_android_xposed_XposedBridge(char v[]) {
 
 static inline void fill_findLoadedClass(char v[]) {
     // findLoadedClass
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 13;
-    }
+    const unsigned int m = 13;
 
     v[0x0] = 'd';
     v[0x1] = 'j';
@@ -131,11 +119,7 @@ static inline void fill_findLoadedClass(char v[]) {
 
 static inline void fill_findLoadedClass_signature(char v[]) {
     // (Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 59;
-    }
+    const unsigned int m = 59;
 
     v[0x0] = ')';
     v[0x1] = 'N';

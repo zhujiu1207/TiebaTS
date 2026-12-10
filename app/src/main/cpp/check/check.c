@@ -43,11 +43,7 @@ jboolean FindClass_inline(JNIEnv *env, jclass clazz) {
 static inline void fill_ro_build_version_sdk(char v[]) {
     // ro.build.version.sdk
     // 模数在首次调用时确定后恒定(下列 else-if 死分支已删, 勿再"补回")
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 19;
-    }
+    const unsigned int m = 19;
 
     v[0x0] = 's';
     v[0x1] = 'm';
@@ -111,11 +107,7 @@ jint _access(JNIEnv *env, jclass clazz, jstring jpath) {
 static inline void getCannotOpen(char v[]) {
     // cannot open /proc/self/maps
     char x[] = "gdhig}*d|h`/?a`|w:eemd,idvt";
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 23;
-    }
+    const unsigned int m = 23;
 
     for (unsigned int i = 0; i < 0x1b; ++i) {
         x[i] ^= ((i + 0x1b) % m);
@@ -126,11 +118,7 @@ static inline void getCannotOpen(char v[]) {
 static inline void getDataApp(char v[]) {
     // /data/app
     char x[] = "-geqg/`rs";
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 7;
-    }
+    const unsigned int m = 7;
 
     for (unsigned int i = 0; i < 0x9; ++i) {
         x[i] ^= ((i + 0x9) % m);
@@ -141,11 +129,7 @@ static inline void getDataApp(char v[]) {
 static inline void getComGoogleAndroid(char v[]) {
     // com.google.android
     char x[] = "fij&nedkld,bjatham";
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 13;
-    }
+    const unsigned int m = 13;
 
     for (unsigned int i = 0; i < 0x12; ++i) {
         x[i] ^= ((i + 0x12) % m);
@@ -156,11 +140,7 @@ static inline void getComGoogleAndroid(char v[]) {
 static inline void getComBaiduTieba(char v[]) {
     // com.baidu.tieba
     char x[] = "gjk)jhcdt,wm`df";
-    static unsigned int m = 0;
-
-    if (m == 0) {
-        m = 11;
-    }
+    const unsigned int m = 11;
 
     for (unsigned int i = 0; i < 0xf; ++i) {
         x[i] ^= ((i + 0xf) % m);

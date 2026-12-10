@@ -4,6 +4,7 @@ import gm.tieba.tabswitch.XposedContext.Companion.findClass
 import gm.tieba.tabswitch.XposedContext.Companion.hookBeforeMethod
 import gm.tieba.tabswitch.XposedContext.Companion.hookReplaceMethod
 import gm.tieba.tabswitch.bridge.XposedHelpers
+import gm.tieba.tabswitch.logBoth
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
@@ -141,7 +142,12 @@ internal object PurgeAdPostPage {
                 for (field in PurgeAdKeys.PB_REQUEST_CLEAR_FIELDS) {
                     runCatching { XposedHelpers.setObjectField(request, field, "") }
                 }
-                runCatching { XposedHelpers.setIntField(request, "isReqAd", 0) }
+                // isReqAd 在 2211~22155 六版本反编译源均为装箱 Integer(PbPageRequestMessage.java:63-65),
+                // 必须走 setObjectField(Field.set 接受自动装箱): setIntField 的 Field.setInt
+                // 对非 primitive 字段抛 IllegalArgumentException, 该腿曾全版本静默死亡(被
+                // runCatching 吞掉无日志)。新版本适配时若字段改回 primitive 再按类型派发
+                runCatching { XposedHelpers.setObjectField(request, "isReqAd", 0) }
+                    .onFailure { logBoth("PurgeAdPostPage: isReqAd 置 0 失败 -- $it") }
             }
         } catch (ignored: Throwable) {
         }

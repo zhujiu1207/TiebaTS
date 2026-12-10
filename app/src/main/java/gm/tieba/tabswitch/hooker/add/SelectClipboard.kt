@@ -64,6 +64,15 @@ class SelectClipboard : XposedContext(), IHooker, Obfuscated {
                                     param.method, param.thisObject, param.args
                                 )
                             }
+                            // 宿主 setText 调用方线程未锁定主线程(富文本解析链路可在后台线程
+                            // 触发), 非主线程直接弹窗会在 view 相关调用上抛异常走 catch 回退
+                            // 原复制——功能对该路径静默失效且只有一条日志。此时放行原复制,
+                            // 与"无前台 Activity"同一降级口径(2026-12-07 补)
+                            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                                return@hookReplaceMethod gm.tieba.tabswitch.bridge.XposedBridge.invokeOriginalMethod(
+                                    param.method, param.thisObject, param.args
+                                )
+                            }
 
                             AlertDialog.Builder(
                                 currentActivity,

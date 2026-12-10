@@ -74,22 +74,23 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         // 隐藏首页后原生读不到访问足迹(脚本说明见 companion 注释), 进吧页注入兜底脚本。
         // 两个脚本逐字迁自本文件原内嵌常量至 assets(2026-11-17)。与旧内嵌常量的
         // 行为差异: assets 读取失败(模块路径异常等极端场景)时 purgeScript 为 null,
-        // 此处留痕后 return——整个 WebView 净化不注册(旧常量恒在, 必然注册);
-        // footFix 仍按 null 跳过对应注入, 两者降级口径不同是有意的: 净化脚本缺失
-        // 时轮询与注入机制整体失去意义, 不值得为半失效状态空转
+        // 此处留痕后仅放弃 JS 净化, 下方的 loadUrl 双tab根治钩点(2026-12-07 前置于
+        // 脚本判空)仍注册——loadUrl 钩点与 JS 脚本无依赖关系, 函数结构不应放大降级
+        // 范围(2026-12-07 修正: 旧实现 assets 失败时整函数 return, 根治钩点随之
+        // 静默消失, 降级口径与注释声明不一致)
         val purgeScript = getAssetFileContent("PurgeEnter.js")
         if (purgeScript == null) {
             logBoth("PurgeEnter: PurgeEnter.js assets 读取失败, H5 净化放弃(assets 路径异常?)")
-            return
         }
-        val footFixScript = if (getBoolean("home_recommend")) {
+        val footFixScript = if (purgeScript != null && getBoolean("home_recommend")) {
             getAssetFileContent("PurgeEnterFootFix.js")
         } else null
         // 双tab页纠正脚本(方案A, 2026-12-02): 云端下发 forum_enter_url 指向
         // forumConcern 时进吧直接落"我的吧/吧广场"双tab页。H5 层兜底按页面
         // 路径判定, 不受下发 URL 参数形态影响(Java 层 loadUrl 拦截因形态
-        // 不匹配失效的教训); 脚本自身按路径短路, mainPage 上零开销
-        val forumFixScript = getAssetFileContent("PurgeEnterForumFix.js")
+        // 不匹配失效的教训); 脚本自身按路径短路, mainPage 上零开销。
+        // 脚本读取失败(null)仅该 H5 兜底不注入, Java 层钩点照常注册
+        val forumFixScript = if (purgeScript != null) getAssetFileContent("PurgeEnterForumFix.js") else null
         fun startPolling(fragment: Any) {
             mPollRunnable?.let { mHandler.removeCallbacks(it) }
             val poll = object : Runnable {
@@ -109,8 +110,10 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
                                 collectWebViews(view, webs)
                                 for (web in webs) {
                                     if (!web.isShown) continue
+                                    // purgeScript 为 null(assets 读取失败)时轮询照跑但
+                                    // 注入降级为仅 forumFix, 不再整链放弃(2026-12-07)
                                     forumFixScript?.let { web.evaluateJavascript(it, null) }
-                                    injectInto(web, purgeScript, footFixScript)
+                                    purgeScript?.let { injectInto(web, it, footFixScript) }
                                 }
                             }
                         }
@@ -152,17 +155,19 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         }
         // 双tab页 Java 层根治(2026-12-05): 宿主 schema 重写器链(hs6→n66)会把
         // 白名单模块(hybrid-main-forumtab 等 15 个)的 H5 URL 无差别追加
-        // "/hybrid" 段(TbWebView.loadUrl 体内经 IWebViewDebug.i() 重写,
-        // 22.15=ak8/22.14=ej8/22.13=dj8/22.12=oi8/22.11=ih8 逐版轮换, 形状
-        // 同构)。/hybrid 页面按 AB 实验 22.13_forumentry_new_a 渲染双tab页
+        // "/hybrid" 段。/hybrid 页面按 AB 实验 22.13_forumentry_new_a 渲染双tab页
         // (实验名自带版本号, 与"22.13 起出现/22.12 正常"吻合)。H5 层
         // location.replace 回 mainPage 无效——再次导航仍过宿主 loadUrl 被再
-        // 追加 /hybrid, 死循环(真机实证"还是双tab"的根因)。根治: before 钩
-        // TbWebView.loadUrl(String)(类名未混淆、五版本同包同签名), 剥掉
-        // forumtab mainPage 的 /hybrid 段——宿主重写发生在同方法体内、位于
-        // 本钩点之后, before 改参可夺回; H5 层 replace 的再次导航也过本钩点,
-        // 闭环成立。只动 mainPage 的 /hybrid 段, 其它模块的 /hybrid 重写
-        // (官方语义, 离线包寻址等)不受影响。
+        // 追加 /hybrid, 死循环(真机实证"还是双tab"的根因)。
+        // 剥离层位(2026-12-07 注释纠偏, 反编译实证): TbWebView.loadUrl(String)
+        // 体内 ht8.i(str)→q66.a 会在本 before 改参"之后"对已剥离的 mainPage
+        // 重新追加 /hybrid(q66 白名单守卫只挡"已含 /hybrid"的 URL), 单参层
+        // 改参对重写器是自撤消的 no-op——旧注释"before 改参可夺回"不成立。
+        // 实际收口在 MonitorWebView.loadUrl(String,Map) 双参层(覆写体直调
+        // super, 体内无重写器): 无论入口在哪, 最终以双参形态到达真实 WebView
+        // 时剥离即最终生效。单参钩点保留作探针留痕(命中日志可佐证双tab问题
+        // 是否存在), 真正兜底靠下方双参钩点。只动 mainPage 的 /hybrid 段,
+        // 其它模块的 /hybrid 重写(官方语义, 离线包寻址等)不受影响。
         try {
             hookBeforeMethod("com.baidu.tieba.browser.TbWebView", "loadUrl", String::class.java) { param ->
                 val url = param.args[0] as? String ?: return@hookBeforeMethod

@@ -45,6 +45,9 @@ file(GLOB CHECK_SRC CONFIGURE_DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/check/*.c
         ${CMAKE_CURRENT_SOURCE_DIR}/check/*.cpp)
 add_library(check SHARED ${CHECK_SRC})
+# cxx::cxx 链接评估(2026-12-07): check 的 C++ 面(classloader.cpp)无 std 符号
+# 引用(-fno-exceptions/-fno-rtti), 实测 stripped 产物 NEEDED 仅 liblog/m/dl/c
+# 无 libc++, 16.4KB——链接声明零残留成本, 保留以免未来引入 C++ 特性时漏链
 target_link_libraries(check ${log-lib} cxx::cxx)
 
 file(GLOB HIDE_SRC CONFIGURE_DEPENDS
