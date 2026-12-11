@@ -36,6 +36,7 @@ import gm.tieba.tabswitch.hooker.add.SelectClipboard
 import gm.tieba.tabswitch.hooker.add.SubPbLatestSort
 import gm.tieba.tabswitch.hooker.add.ThreadSnapshot
 import gm.tieba.tabswitch.hooker.add.CustomFontSize
+import gm.tieba.tabswitch.hooker.add.DarkSplash
 import gm.tieba.tabswitch.hooker.auto.AutoOpenSign
 import gm.tieba.tabswitch.hooker.auto.AutoSign
 import gm.tieba.tabswitch.hooker.auto.FrsTab
@@ -300,6 +301,13 @@ class XposedInit : XposedContext() {
     }
 
     fun handleLoadPackage(lpparam: LoadPackageParam) {
+        // 系统界面作用域: 只做 Android 12+ 启动画面深色化(冷启动白屏 → #121212),
+        // 见 DarkSplash.installSystemSplash。该进程没有贴吧宿主上下文, 不走下面的
+        // 宿主初始化(Preferences/规则库/日志), 安装完即返回
+        if (lpparam.packageName == "com.android.systemui") {
+            if (lpparam.isFirstApplication) DarkSplash.installSystemSplash(lpparam.classLoader)
+            return
+        }
         // 先过滤再打日志: 该回调对贴吧的每个进程都会触发, 未命中的进程无需留下日志
         // 只处理贴吧自身。类名探测不能代替包名校验，否则其他应用只要包含同名类
         // 就会被注入一整套贴吧专用 Hook。
@@ -504,7 +512,8 @@ class XposedInit : XposedContext() {
                 ::ThreadSnapshot,
                 ::AutoRefresh,
                 ::LowSpecMode,
-                ::CustomFontSize
+                ::CustomFontSize,
+                ::DarkSplash
             )
             val hookers: List<IHooker> = hookerProviders.mapNotNull { provider ->
                 try {
@@ -805,6 +814,10 @@ class XposedInit : XposedContext() {
                 .apply {
                     add("ts_pref")
                     add("fragment_tab")
+                    // 启动画面深色化: 行为跟随系统深色模式, 无独立开关(与原方案
+                    // 一致), 始终注册。宿主侧只挂 MainTabActivity.onCreate,
+                    // 系统侧(SystemUI)由 handleLoadPackage 的专用分支安装
+                    add("dark_splash")
                     // 3 个文本过滤(关键词/用户 ID): 无值=未启用, 各回调判空直通零开销,
                     // 故无条件注册——首次保存设置值无需重启贴吧即可生效(值变更本就
                     // 按回调动态读取, 无需重启)

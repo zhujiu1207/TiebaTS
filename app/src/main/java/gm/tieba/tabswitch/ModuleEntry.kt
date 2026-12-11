@@ -98,9 +98,11 @@ class ModuleEntry : XposedModule() {
     }
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
-        // 只处理贴吧自身。类名探测不能代替包名校验，否则其他应用只要包含同名类
-        // 就会被注入一整套贴吧专用 Hook。
-        if (param.packageName != "com.baidu.tieba") return
+        // 贴吧宿主 + 系统界面(SystemUI, 只做启动画面深色化)。类名探测不能代替
+        // 包名校验，否则其他应用只要包含同名类就会被注入一整套贴吧专用 Hook
+        if (param.packageName != "com.baidu.tieba" &&
+            param.packageName != "com.android.systemui"
+        ) return
         val init = mInit ?: run {
             XposedBridge.log("onPackageReady: module entry not initialized yet, skip")
             return
