@@ -62,7 +62,8 @@ object SettingsBackup {
         "auto_refresh", "notification_detect", "retail_store", "purge_video", "purge_help_post",
         "purge_reply_post", "purge_vote_post", "purge_lottery_post", "purge_live_post", "purge_bounty_post",
         "purge_goods_post", "purge_score_post", "purge_game_promo_post", "purge_hot_post",
-        "purge_recommend_forum", "msg_center_purge", "purge_share_chatroom", "custom_font_size",
+        "purge_recommend_forum", "msg_center_purge", "purge_share_chatroom", "purge_similar_thread",
+        "custom_font_size",
         "get_user_id", "thread_snapshot", "home_top_bar", "hide_live", "hide_material", "hide_follow",
         "hide_delta", "hide_s16"
     )

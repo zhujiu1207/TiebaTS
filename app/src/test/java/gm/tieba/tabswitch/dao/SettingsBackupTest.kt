@@ -283,6 +283,23 @@ class SettingsBackupTest {
     }
 
     @Test
+    fun similarThreadSwitchRequiresABooleanInBothBackupFormats() {
+        val key = "purge_similar_thread"
+        for (version in 1..SettingsBackup.FORMAT_VERSION) {
+            for (enabled in listOf(true, false)) {
+                val json = JSONObject(SettingsBackup.buildBackupJson(mapOf(key to enabled)))
+                json.put("version", version)
+                assertEquals(mapOf(key to enabled), SettingsBackup.parseBackup(json.toString()).entries)
+
+                json.getJSONObject("prefs").put(key, JSONObject().put("t", "s").put("v", enabled.toString()))
+                org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                    SettingsBackup.parseBackup(json.toString())
+                }
+            }
+        }
+    }
+
+    @Test
     fun rejectsWrongTypesEvenWhenTagsAgreeWithValues() {
         val prefs = mapOf(
             "purge" to "false", "auto_refresh" to 1, "home_top_tab_hide_names" to "直播",
