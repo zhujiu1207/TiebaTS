@@ -226,7 +226,6 @@ object Fs9Api : XposedContext() {
 
     // 模板卡键: 内层 head 分段与外层合成卡(口径与 ForbidAd4TieBa 一致)
     private const val FEED_HEAD_KEY = "feed_head"
-    private const val OUTER_COMPOSITE_KEY = "common_card"
 
     // 外层合成卡键集合(横幅/视频/打分/推荐吧等载荷过滤共用): "common_card" +
     // "stagger_card" 此前在 Purge.BANNER_COMPOSITE_KEYS 与 PurgeAdKeys.
@@ -324,12 +323,16 @@ object Fs9Api : XposedContext() {
 
     // 合成卡载荷内的内层卡是否含给定模板键(Goods/Score 同构实现收编)
     fun payloadHasKey(payload: Any, keys: Set<String>): Boolean {
+        return payloadHasCardKey(payload) { it in keys }
+    }
+
+    fun payloadHasCardKey(payload: Any, predicate: (String) -> Boolean): Boolean {
         for (field in resolveListFields(payload.javaClass)) {
             val inner = runCatching { field.get(payload) as? List<*> }.getOrNull() ?: continue
             for (element in inner) {
                 if (element == null) continue
                 val key = cardKey(element)
-                if (key != null && key in keys) return true
+                if (key != null && predicate(key)) return true
             }
         }
         return false
@@ -451,7 +454,7 @@ object Fs9Api : XposedContext() {
             var drop = false
             if (item != null) {
                 val key = cardKey(item)
-                if (key == OUTER_COMPOSITE_KEY) {
+                if (key in COMPOSITE_CARD_KEYS) {
                     hasOuterComposite = true
                     val payload = runCatching { cardPayload(item) }.getOrNull()
                     if (payload != null && spec.payloadPredicate?.invoke(payload) == true) drop = true
@@ -499,6 +502,7 @@ object Fs9Api : XposedContext() {
         dropKeys: Set<String>,
         compositeKeys: Set<String> = COMPOSITE_CARD_KEYS,
         payloadCheckAllOuter: Boolean = false,
+        dropKeyPredicate: (String) -> Boolean = { false },
         payloadPredicate: (Any) -> Boolean,
     ): List<*>? {
         if (list == null || list.isEmpty()) return list
@@ -506,7 +510,7 @@ object Fs9Api : XposedContext() {
         return filterCopy(list) { item ->
             if (item == null) return@filterCopy false
             val key = cardKey(item)
-            if (key != null && key in dropKeys) return@filterCopy true
+            if (key != null && (key in dropKeys || dropKeyPredicate(key))) return@filterCopy true
             // 宽口径(payloadCheckAllOuter=true)对任意未命中键(含 null 键)探测载荷;
             // 窄口径仅合成键探测, null 键/其它键保持原样——与五份原实现逐一对应
             if (payloadCheckAllOuter || (key != null && key in compositeKeys)) {

@@ -24,11 +24,11 @@
               function seedList(){return readCacheList()||readBackup();}
               try{
                 var c=readCacheList();
-                if(c){writeBackup(c);}
+                if(footSwitchOn()&&c){writeBackup(c);}
                 var oS=window.localStorage.setItem.bind(window.localStorage);
                 window.localStorage.setItem=function(k,v){
                   try{
-                    if(String(k)==='forumTab.forumData'&&v){
+                    if(footSwitchOn()&&String(k)==='forumTab.forumData'&&v){
                       var o=JSON.parse(v);
                       var h=(o&&o.historyForumServer)||[];
                       if(h.length){writeBackup(h);}
@@ -43,7 +43,7 @@
               }catch(e){}
               function fixBody(b){
                 try{
-                  if(String(b).indexOf('history=%5B%5D')>=0){
+                  if(footSwitchOn()&&String(b).indexOf('history=%5B%5D')>=0){
                     var src=seedList();
                     if(src){
                       var list=[];

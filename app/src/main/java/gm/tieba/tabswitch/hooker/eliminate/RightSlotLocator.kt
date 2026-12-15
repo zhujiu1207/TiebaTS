@@ -99,6 +99,7 @@ internal object RightSlotLocator {
     // 消费逻辑; 任一消费回调异常不影响其它消费者(逐点隔离)。消费者容器用
     // COW: 注册发生在 hooker 注册阶段(主线程但可与其他 hooker 注册交错),
     // 写少读每帧, 快照语义天然免锁
+    private val sOnLayoutHooked = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sOnLayoutConsumers =
         java.util.concurrent.CopyOnWriteArrayList<(View) -> Unit>()
 
@@ -124,6 +125,4 @@ internal object RightSlotLocator {
         }
         sOnLayoutConsumers.add(consumer)
     }
-
-    private val sOnLayoutHooked = java.util.concurrent.atomic.AtomicBoolean(false)
 }

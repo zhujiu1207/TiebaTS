@@ -1,12 +1,10 @@
 package gm.tieba.tabswitch.hooker.auto
 
 import android.annotation.SuppressLint
-import android.content.Context
 import android.net.ConnectivityManager
 import android.net.ConnectivityManager.NetworkCallback
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.Uri
 import gm.tieba.tabswitch.bridge.XC_MethodHook
 import gm.tieba.tabswitch.bridge.XposedHelpers
@@ -28,49 +26,34 @@ class OriginSrc : XposedContext(), IHooker {
             // 注册去重: 回调伴随进程生命周期, hook() 重复调用会叠加注册多个
             // 回调实例(网络事件逐个派发, doHook/doUnHook 被重复执行)
             if (!sNetworkCallbackRegistered.compareAndSet(false, true)) return
-            val networkCallback = NetworkCallbackImpl()
-            val builder = NetworkRequest.Builder()
-            val request = builder.build()
-            val connMgr = getContext().getSystemService(
-                Context.CONNECTIVITY_SERVICE
-            ) as ConnectivityManager
-            // 注册前先按当前网络状态同步一次: 已处于 WiFi 时不必等下一次网络事件才生效
             try {
-                connMgr.activeNetwork?.let { network ->
-                    connMgr.getNetworkCapabilities(network)?.let { caps ->
-                        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                            && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                        ) {
-                            doHook()
-                        } else {
-                            doUnHook()
-                        }
-                    }
-                }
+                val manager = getContext().getSystemService(ConnectivityManager::class.java)
+                    ?: error("无法获取网络服务")
+                manager.registerDefaultNetworkCallback(NetworkCallbackImpl())
             } catch (tr: Throwable) {
-                // 初始状态判定失败时既不 hook 也不 unhook, 功能停在无关状态直到
-                // 下一次网络事件, 与全文件"日志留痕"风格保持一致
-                logBoth("OriginSrc: 初始网络状态判定失败 -- $tr")
+                sNetworkCallbackRegistered.set(false)
+                throw tr
             }
-            connMgr.registerNetworkCallback(request, networkCallback)
         } else {
             doHook()
         }
     }
 
     private class NetworkCallbackImpl : NetworkCallback() {
+        private val gate = DefaultWifiGate<Network> { enabled ->
+            if (enabled) doHook() else doUnHook()
+        }
+
+        override fun onAvailable(network: Network) = gate.available(network)
+
+        override fun onLost(network: Network) = gate.lost(network)
+
         override fun onCapabilitiesChanged(
             network: Network,
             networkCapabilities: NetworkCapabilities
         ) {
-            super.onCapabilitiesChanged(network, networkCapabilities)
-            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                && networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-            ) {
-                doHook()
-            } else {
-                doUnHook()
-            }
+            gate.changed(network, networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
         }
     }
 
@@ -147,7 +130,7 @@ class OriginSrc : XposedContext(), IHooker {
                         }
                     }
                     throw IllegalStateException(
-                        "查看器取图函数未定位到(l8e/f7e/kwd/u2e/y4e 均未命中), 疑似宿主漂移 -- $lastFailure"
+                        "查看器取图函数未定位到(${PB_VIEWER_URL_CLASS_CANDIDATES.joinToString()} 均未命中), 疑似宿主漂移 -- $lastFailure"
                     )
                 }
 
@@ -248,6 +231,26 @@ class OriginSrc : XposedContext(), IHooker {
                 unhookList.clear()
             }
         }
+    }
+}
+
+internal class DefaultWifiGate<NetworkId : Any>(private val setEnabled: (Boolean) -> Unit) {
+    private var current: NetworkId? = null
+
+    fun available(network: NetworkId) {
+        if (network == current) return
+        current = network
+        setEnabled(false)
+    }
+
+    fun changed(network: NetworkId, wifi: Boolean, validated: Boolean) {
+        if (network == current) setEnabled(wifi && validated)
+    }
+
+    fun lost(network: NetworkId) {
+        if (network != current) return
+        current = null
+        setEnabled(false)
     }
 }
 

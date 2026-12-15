@@ -19,7 +19,7 @@ import gm.tieba.tabswitch.util.dipToPx
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
 import gm.tieba.tabswitch.util.getDialogTheme
 import gm.tieba.tabswitch.widget.Switch
-import java.util.concurrent.ConcurrentHashMap
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
@@ -127,34 +127,10 @@ object CommentToolbar : XposedContext(), IHooker {
 
     private fun reorderIcons(bar: Any) {
         val list = iconListField(bar) ?: return
-        val items = list.toList()
-        val iconItems = items.filter { it is View && idOf(it) != null }
-        if (iconItems.size < 4) {
-            return
-        }
-        val idToItem = HashMap<String, Any>()
-        for (item in iconItems) {
-            idToItem[idOf(item as View)!!] = item
-        }
-        // 只交换图标项的顺序, 其它项保持原位, 图标按配置顺序依次顶上
-        // (与 enforceVisibility 共用同一份解析缓存, 不再每次重解析 JSON)
-        val queue = ArrayDeque(cachedOrderedConfig().map { it.first }.filter { idToItem.containsKey(it) })
-        val used = HashSet<Any>()
-        val newItems = items.map { item ->
-            if (item is View && idOf(item) != null && queue.isNotEmpty()) {
-                val candidate = idToItem[queue.removeFirst()]
-                if (candidate != null && used.add(candidate)) {
-                    candidate
-                } else {
-                    item
-                }
-            } else {
-                item
-            }
-        }
         runCatching {
-            list.clear()
-            list.addAll(newItems)
+            reorderToolbarItems(list, cachedOrderedConfig().map { it.first }) { item ->
+                (item as? View)?.let(::idOf)
+            }
         }.onFailure {
             // 宿主字段可能是不可变 List(如 Arrays.asList): 每次重排都抛异常会刷爆
             // LSPosed 日志, 只记一次(选中字段的逻辑本身不变)
@@ -165,10 +141,7 @@ object CommentToolbar : XposedContext(), IHooker {
         }
     }
 
-    // 被本模块按配置压成 GONE 的图标 id 集合: 用于配置改回开启后恢复可见
-    // (同屏不重建的 EditorBar 实例里, 只压不抬会让改回开启的图标一直消失)
-    @Volatile
-    private var sHiddenByConfig: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val hiddenByConfig = WeakHashMap<View, Int>()
 
     // 宿主 out-set 协议隐藏(语音/图片按场景禁用, xy6.setOutSetVisibilty)的图标
     // 不得由模块抬回: EditorBar.q() 对 visibility==8 && getIsOutSetVisibility()
@@ -181,41 +154,19 @@ object CommentToolbar : XposedContext(), IHooker {
     }
 
     private fun enforceVisibility(bar: ViewGroup) {
-        val allOn = configOnById.values.all { it }
-        // 全部图标开启(默认配置)时零工作直接返回: onLayout 每帧触发,
-        // 不做短路的话默认用户也要每帧付遍历+字符串分配的开销。
-        // 例外: 此前有图标被配置压成 GONE(配置从关改回开), 需先抬回 VISIBLE
-        if (allOn) {
-            if (sHiddenByConfig.isNotEmpty()) {
-                for (i in 0 until bar.childCount) {
-                    val child = bar.getChildAt(i)
-                    val id = idOf(child)
-                    if (id != null && sHiddenByConfig.remove(id) &&
-                        child.visibility != View.VISIBLE && !isHostOutSetHidden(child)
-                    ) {
-                        child.visibility = View.VISIBLE
-                    }
+        val config = configOnById
+        if (hiddenByConfig.isEmpty() && config.values.all { it }) return
+        for (index in 0 until bar.childCount) {
+            val child = bar.getChildAt(index)
+            if (config[idOf(child)] == false) {
+                if (child.visibility != View.GONE) {
+                    hiddenByConfig[child] = child.visibility
+                    child.visibility = View.GONE
                 }
+            } else {
+                val previous = hiddenByConfig.remove(child) ?: continue
+                if (child.visibility == View.GONE && !isHostOutSetHidden(child)) child.visibility = previous
             }
-            return
-        }
-        for (i in 0 until bar.childCount) {
-            val child = bar.getChildAt(i)
-            val id = idOf(child) ?: continue
-            val on = configOnById[id] ?: true
-            if (on) {
-                // 配置改回开启: 恢复此前被压隐藏的图标(宿主 out-set 隐藏的除外)
-                if (id in sHiddenByConfig && sHiddenByConfig.remove(id) &&
-                    child.visibility != View.VISIBLE && !isHostOutSetHidden(child)
-                ) {
-                    child.visibility = View.VISIBLE
-                }
-                continue
-            }
-            if (child.visibility != View.GONE) {
-                child.visibility = View.GONE
-            }
-            sHiddenByConfig.add(id)
         }
     }
 
@@ -416,15 +367,17 @@ object CommentToolbar : XposedContext(), IHooker {
         if (raw != null) {
             try {
                 val array = JSONArray(raw)
-                val result = ArrayList<Triple<String, String, Boolean>>(array.length())
+                val result = ArrayList<Triple<String, String, Boolean>>(LABELS.size)
+                val seen = HashSet<String>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     val id = obj.getString("id")
-                    LABELS[id]?.let { result.add(Triple(id, it, obj.optBoolean("on", true))) }
+                    val label = LABELS[id] ?: continue
+                    if (seen.add(id)) result.add(Triple(id, label, obj.optBoolean("on", true)))
                 }
                 // 补上配置缺失的图标, 按默认顺序排在末尾
                 for (item in DEFAULT_CONFIG) {
-                    if (result.none { it.first == item.first }) {
+                    if (item.first !in seen) {
                         result.add(item)
                     }
                 }
@@ -489,4 +442,16 @@ object CommentToolbar : XposedContext(), IHooker {
         Triple("at", "@", true),
         Triple("vip", "会员", true)
     )
+}
+
+internal fun <T> reorderToolbarItems(items: MutableList<T>, order: List<String>, idOf: (T) -> String?) {
+    val slots = items.indices.mapNotNull { index ->
+        val id = idOf(items[index]) ?: return@mapNotNull null
+        val rank = order.indexOf(id)
+        if (rank < 0) null else index to rank
+    }
+    val sorted = slots.sortedBy { it.second }.map { items[it.first] }
+    slots.forEachIndexed { index, slot ->
+        if (items[slot.first] !== sorted[index]) items[slot.first] = sorted[index]
+    }
 }

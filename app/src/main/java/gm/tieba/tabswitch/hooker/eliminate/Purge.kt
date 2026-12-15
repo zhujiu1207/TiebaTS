@@ -76,12 +76,6 @@ class Purge : XposedContext(), IHooker, Obfuscated {
     override fun matchers(): List<Matcher> {
         return listOf(
             SmaliMatcher("Lcom/baidu/tieba/recapp/lego/model/AdCard;-><init>(Lorg/json/JSONObject;)V"),
-            SmaliMatcher("Lcom/baidu/tieba/lego/card/model/BaseCardInfo;-><init>(Lorg/json/JSONObject;)V").apply {
-                // 按构造器签名找全部调用方: 实测 22.12.1.0 上约 14 个卡片子类经
-                // super(json) 构造, 属合法多发; 全局默认上限 10 会把整条特征当
-                // 歧义丢弃, 这里显式放宽(留漂移余量, 仍拦截失控命中)
-                maxRules = 32
-            },
             StringMatcher("pic_amount"),
             StringMatcher("准备展示精灵动画提示控件"),
             StringMatcher("bottom_bubble_config"),
@@ -98,20 +92,17 @@ class Purge : XposedContext(), IHooker, Obfuscated {
             // 不再让后续全部净化分支因 hooker 级 FAILED 整体失效
             runCatching {
                 when (matcher) {
-                // 卡片广告: 规则按构造器签名命中(method=="<init>"), 而 hookAllMethods
-                // 遍历 getDeclaredMethods() 不含构造器——原写法是静默 no-op, 卡片广告
-                // 拦截从未生效。改遍历 declaredConstructors 按参数含 JSONObject 匹配,
-                // 返回类型守卫照搬 pic_amount 分支(构造器返回 void, replace null 安全)
-                "Lcom/baidu/tieba/recapp/lego/model/AdCard;-><init>(Lorg/json/JSONObject;)V", "Lcom/baidu/tieba/lego/card/model/BaseCardInfo;-><init>(Lorg/json/JSONObject;)V" ->
-                    findClass(clazz).declaredConstructors.filter { ctor ->
-                        org.json.JSONObject::class.java in ctor.parameterTypes
-                    }.forEach { ctor ->
-                        XposedBridge.hookMethod(
-                            ctor,
-                            object : XC_MethodReplacement() {
-                                override fun replaceHookedMethod(param: MethodHookParam): Any? = null
+                "Lcom/baidu/tieba/recapp/lego/model/AdCard;-><init>(Lorg/json/JSONObject;)V" ->
+                    findClass(clazz).declaredMethods.filter { candidate ->
+                        candidate.name == method &&
+                            candidate.returnType.name == "com.baidu.tieba.lego.card.model.ICardInfo" &&
+                            candidate.parameterTypes.contentEquals(arrayOf(JSONObject::class.java, Int::class.javaPrimitiveType))
+                    }.forEach { parser ->
+                        hookAfterMethod(parser) { param ->
+                            if (param.result?.javaClass?.name == "com.baidu.tieba.recapp.lego.model.AdCard") {
+                                param.setResult(null)
                             }
-                        )
+                        }
                     }
 
                 // 图片广告：必须"recom_ala_info", "app", 可选"goods_info"
@@ -732,14 +723,7 @@ class Purge : XposedContext(), IHooker, Obfuscated {
             ) { param ->
                 // 防御性转换: args[0] 可能为 null/非 JSONArray, 条目可能缺 sid 键
                 val currentABTestJson = param.args[0] as? JSONArray ?: return@hookBeforeMethod
-                val newABTestJson = JSONArray()
-                for (i in 0 until currentABTestJson.length()) {
-                    val currTest = currentABTestJson.optJSONObject(i) ?: continue
-                    if (!currTest.optString("sid").startsWith("12_57_5_home_search")) {
-                        newABTestJson.put(currTest)
-                    }
-                }
-                param.args[0] = newABTestJson
+                param.args[0] = currentABTestJson.withoutAbTestSid("12_57_5_home_search")
             }
         }
 

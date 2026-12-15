@@ -21,8 +21,9 @@ import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.dao.AcRules.countAll
-import gm.tieba.tabswitch.dao.AcRules.dropAllRules
+import gm.tieba.tabswitch.dao.AcRules.replaceRules
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
+import gm.tieba.tabswitch.dao.Preferences.putSignature
 import gm.tieba.tabswitch.hooker.IHooker
 import gm.tieba.tabswitch.hooker.MAIN_TAB_ACTIVITY
 import gm.tieba.tabswitch.hooker.deobfuscation.DeobfuscationHelper.getDeobfsFailCount
@@ -38,8 +39,10 @@ import gm.tieba.tabswitch.util.getDisplayWidth
 import gm.tieba.tabswitch.util.isLightMode
 import gm.tieba.tabswitch.util.restart
 import gm.tieba.tabswitch.widget.TbToast
+import java.lang.ref.WeakReference
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.properties.Delegates
 
@@ -75,6 +78,9 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
     // 用户本会话主动关闭过确认框: 不再重复弹出, 重启贴吧后重新询问
     @Volatile
     private var mPromptDeclined = false
+    private var pendingActivity: WeakReference<Activity>? = null
+    private var promptReady = false
+    private var progressDismissed = false
 
     private val isConfirmDialogShowing: Boolean
         get() = mConfirmDialog?.isShowing == true
@@ -109,44 +115,42 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
             "onResume"
         ) { param ->
             val activity = param.thisObject as Activity
+            if (activity.isFinishing || activity.isDestroyed) return@hookAfterMethod
             when (sScanState) {
                 STATE_IDLE -> {
-                    var shouldSchedule = false
-                    synchronized(sStateLock) {
-                        if (sScanState == STATE_IDLE) {
-                            sScanState = STATE_PENDING
-                            shouldSchedule = true
-                        }
-                    }
-                    if (shouldSchedule) {
+                    if (transitionState(STATE_IDLE, STATE_PENDING)) {
+                        pendingActivity = WeakReference(activity)
                         Handler(Looper.getMainLooper()).postDelayed({
-                            startDeobfuscation(activity)
+                            promptReady = true
+                            pendingActivity?.get()?.let { startDeobfuscation(it) }
                         }, TRIGGER_DEBOUNCE_MS)
                     }
                 }
                 // 待确认(旋转重建/切后台返回): 确认框随原窗口销毁, 未主动关闭过则
                 // 重新弹出; 已关闭过则本轮不再打扰, 重启贴吧后会再次询问
-                STATE_PENDING ->
-                    if (!mPromptDeclined && !isConfirmDialogShowing) showConfirmDialog(activity)
+                STATE_PENDING -> {
+                    pendingActivity = WeakReference(activity)
+                    if (promptReady && !isConfirmDialogShowing) startDeobfuscation(activity)
+                }
                 // 扫描进行中(旋转重建/切后台返回): 重新挂载进度面板, 扫描线程不受影响
-                STATE_SCANNING -> if (!mUiReady) attachDialogTo(activity)
+                STATE_SCANNING -> if (!mUiReady && !progressDismissed) attachDialogTo(activity)
             }
         }
         // Activity 销毁时先收回面板/确认框窗口避免窗口泄漏; 扫描继续, 下次 onResume 重挂
         hookAfterMethod(
             MAIN_TAB_ACTIVITY,
             "onDestroy"
-        ) {
-            if (sScanState == STATE_SCANNING && mUiReady) {
-                dismissDialog()
-            }
-            dismissConfirmDialog()
+        ) { param ->
+            val activity = param.thisObject as Activity
+            if (pendingActivity?.get() === activity) pendingActivity = null
+            if (mDialog?.ownerActivity === activity) dismissDialog()
+            if (mConfirmDialog?.ownerActivity === activity) dismissConfirmDialog()
         }
     }
 
     // 触发入口(主线程, 去抖到期后调用): 熔断检查 → 确认框 → (用户确认)挂载进度面板 → 后台扫描
     private fun startDeobfuscation(activity: Activity) {
-        if (sScanState != STATE_PENDING) return
+        if (sScanState != STATE_PENDING || activity.isFinishing || activity.isDestroyed) return
         // 用户在去抖窗口内已主动关闭过确认框时, 到点后不再二次弹框打扰
         // (onScanDeclined 保持 PENDING, 仅凭状态判断拦不住这条路径)
         if (mPromptDeclined) return
@@ -159,14 +163,15 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                 )
                 Logger.log("Deobfuscation 连续失败已达上限, 跳过(建议更新模块)")
                 recordDeobfsRun("熔断跳过: 连续失败${MAX_FAIL_COUNT}次")
+                val context = activity.applicationContext
                 thread {
                     // 整体防护: prefs commit/Logger 异常不应沿未捕获链击穿宿主。
                     // dex 签名校验较重放后台: 若 dex 实际未变(如此前失败是 DexKit
                     // 偶发 OOM 等瞬时原因), 清零计数让下一次冷启动可以重试,
                     // 否则熔断会一直封死到贴吧版本变化
                     runCatching {
-                        if (!isDexChanged(activity)) {
-                            DeobfuscationHelper.resetDeobfsFailCount(activity)
+                        if (!isDexChanged(context)) {
+                            DeobfuscationHelper.resetDeobfsFailCount(context)
                             Logger.log("Deobfuscation: dex 未变更, 熔断计数已清零(下次启动重试)")
                         }
                     }
@@ -189,6 +194,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
     // 跳过, 右"开始反混淆"
     private fun showConfirmDialog(activity: Activity) {
         if (isConfirmDialogShowing) return
+        var created: AlertDialog? = null
         try {
             val colors = PanelColors(isLightMode(activity))
             val dp = { v: Float -> dipToPx(activity, v) }
@@ -235,8 +241,10 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                 .setView(panel)
                 .setCancelable(true)
                 .create()
+            created = dialog
+            dialog.setOwnerActivity(activity)
             // 返回键/触外部取消 = 与"关闭"同义: 本轮跳过, 不强制打断用户
-            dialog.setOnCancelListener { onScanDeclined() }
+            dialog.setOnCancelListener { if (mConfirmDialog === dialog) onScanDeclined() }
             dialog.show()
             // 与进度面板一致的卡片化窗口: 背景透明露出面板圆角, 宽度收窄至屏宽 82% 居中
             dialog.window?.apply {
@@ -247,12 +255,8 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
             }
             mConfirmDialog = dialog
         } catch (e: Throwable) {
-            // 确认框弹不出来时不能让扫描永久无人触发: Activity 仍存活就直接开始
-            // (进度面板自身挂载失败会 headless 降级), 已销毁则留给下次 onResume 重试
+            runCatching { created?.dismiss() }
             logBoth("Deobfuscation 确认框创建失败 -- $e")
-            if (!activity.isFinishing && !activity.isDestroyed) {
-                beginScan(activity)
-            }
         }
     }
 
@@ -267,25 +271,25 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
 
     // 确认后的扫描启动(确认框按钮回调): 状态机切换 + 挂进度面板 + 后台扫描
     private fun beginScan(activity: Activity) {
+        if (mPromptDeclined || activity.isFinishing || activity.isDestroyed ||
+            mConfirmDialog?.ownerActivity !== activity || !isConfirmDialogShowing
+        ) return
         dismissConfirmDialog()
         Logger.log("Deobfuscation 开始, 贴吧版本: ${getTbVersion(activity)}")
         if (!transitionState(STATE_PENDING, STATE_SCANNING)) return
-        // 确认框存续期间 Activity 已销毁: 面板无处挂载, 直接走 headless 扫描,
-        // 结束态经 toastTerminal 提示; 避免对已销毁窗口创建面板白走一轮失败路径
-        if (!activity.isFinishing && !activity.isDestroyed) {
-            attachDialogTo(activity)
-        }
+        attachDialogTo(activity)
+        val context = activity.applicationContext
         thread {
-            runCatching { runDeobfuscation(activity) }.onFailure {
+            runCatching { runDeobfuscation(context) }.onFailure {
                 // runDeobfuscation 内部已按状态机兜底, 此处仅拦截意外抛出:
                 // 任何异常都不能留在扫描线程上击穿宿主默认异常处理器
                 XposedBridge.log(it)
                 Logger.log("Deobfuscation 意外异常")
                 Logger.log(it)
                 if (transitionState(STATE_SCANNING, STATE_FAILED)) {
-                    val failCount = DeobfuscationHelper.incDeobfsFailCount(activity)
+                    val failCount = DeobfuscationHelper.incDeobfsFailCount(context)
                     recordDeobfsRun("失败#$failCount: ${it.javaClass.simpleName}")
-                    showTerminal(activity, "反混淆失败", "处理失败(第${failCount}次)\n建议重启贴吧重试", false)
+                    showTerminal("反混淆失败", "处理失败(第${failCount}次)\n建议重启贴吧重试", false)
                 }
             }
         }
@@ -300,9 +304,9 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
         }
     }
 
-    private fun runDeobfuscation(activity: Activity) {
+    private fun runDeobfuscation(context: Context) {
         val dexChanged = try {
-            isDexChanged(activity)
+            isDexChanged(context)
         } catch (e: Throwable) {
             XposedBridge.log(e)
             true // 判定异常按"已变更"处理, 走反混淆并在失败时计入熔断
@@ -311,27 +315,24 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
             // 规则库完整性校验: 库被清空/上次写入中断而签名未变时, 不能走
             // "跳过重建"捷径, 否则规则永久缺失、每次启动弹"规则异常"死循环;
             // 校验失败(db 异常)按不完整处理, 回落完整反混淆尝试自愈
-            val ruleStoreIntact = runCatching { isRuleStoreIntact() }
+            val ruleStoreIntact = runCatching { isRuleStoreIntact(mMatchers) }
                 .onFailure { logBoth(it) }
                 .getOrDefault(false)
-                if (ruleStoreIntact) {
-                    recordDeobfsRun("跳过: dex未变更且规则库完整")
-                    DeobfuscationHelper.saveDeobfsModuleId(DeobfuscationHelper.currentModuleId())
-                    DeobfuscationHelper.resetDeobfsFailCount(activity)
-                    // 落盘贴吧版本, 避免下次启动重复触发(用户不点重启直接杀进程时也生效)
-                    markDeobfsVersion(getTbVersion(activity))
-                    // 规则已在库中但本会话未加载任何 hooker, 仍需重启激活
-                    if (transitionState(STATE_SCANNING, STATE_DONE)) {
-                        showTerminal(activity, "反混淆完成", "无需重新定位\n重启贴吧以启用新功能", true)
-                    }
-                    return
+            if (ruleStoreIntact) {
+                recordDeobfsRun("跳过: dex未变更且规则库完整")
+                DeobfuscationHelper.saveDeobfsModuleId(DeobfuscationHelper.currentModuleId())
+                DeobfuscationHelper.resetDeobfsFailCount(context)
+                markDeobfsVersion(getTbVersion(context))
+                if (transitionState(STATE_SCANNING, STATE_DONE)) {
+                    showTerminal("反混淆完成", "无需重新定位\n重启贴吧以启用新功能", true)
                 }
+                return
+            }
             recordDeobfsRun("自愈: dex未变更但规则库不完整, 重建")
             Logger.log("Deobfuscation: dex 未变更但规则库不完整, 重新执行反混淆")
         }
         try {
             setMessage("搜索资源，字符串和方法调用")
-            dropAllRules()
 
             // 扫描看门狗: DexKit native 层无超时机制, 极端情况下(损坏的 dex/
             // 厂商 ROM 差异)扫描永久挂起会把用户困死在模态面板里。超时后
@@ -340,14 +341,15 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
             val watchdog = ScheduledThreadPoolExecutor(1) { runnable ->
                 Thread(runnable, "deobfs-watchdog").apply { isDaemon = true }
             }
+            watchdog.setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+            val scanFinished = AtomicBoolean(false)
             try {
                 watchdog.schedule({
-                    if (transitionState(STATE_SCANNING, STATE_FAILED)) {
+                    if (scanFinished.compareAndSet(false, true) && transitionState(STATE_SCANNING, STATE_FAILED)) {
                         Logger.log("Deobfuscation 看门狗: 扫描超过 ${DEOBFUSCATION_TIMEOUT_MINUTES} 分钟未完成, 释放界面")
                         recordDeobfsRun("失败: 扫描超时${DEOBFUSCATION_TIMEOUT_MINUTES}分钟(疑似挂起)")
-                        DeobfuscationHelper.incDeobfsFailCount(activity)
+                        DeobfuscationHelper.incDeobfsFailCount(context)
                         showTerminal(
-                            activity,
                             "反混淆超时",
                             "反混淆超过${DEOBFUSCATION_TIMEOUT_MINUTES}分钟未完成\n建议重启贴吧重试",
                             false
@@ -355,28 +357,27 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                     }
                 }, DEOBFUSCATION_TIMEOUT_MINUTES, TimeUnit.MINUTES)
 
-                performDeobfuscation(activity, mMatchers)
-
-                // 看门狗超时(状态已切 FAILED)后迟到的完成不得撤销熔断: 不重置失败计数、
-                // 不落盘版本号/模块ID(否则版本标记会阻止下次启动重扫), 只保留规则已
-                // 落盘的事实; UI 切换由 transitionState 守护自然失效
-                if (sScanState != STATE_SCANNING) {
+                val result = deobfuscation.dexkit(context, this, mMatchers)
+                if (!scanFinished.compareAndSet(false, true)) {
                     Logger.log("Deobfuscation: 扫描在超时熔断后迟到完成, 忽略其收尾")
                     return
                 }
-                XposedBridge.log("Deobfuscation complete, current version: ${getTbVersion(activity)}")
-                Logger.log("Deobfuscation 完成, 当前版本: ${getTbVersion(activity)}")
+                replaceRules(result.rules)
+                putSignature(result.signature, durable = true)
+                DeobfuscationHelper.saveRuleCount(result.rules.size)
+                XposedBridge.log("Deobfuscation complete, current version: ${getTbVersion(context)}")
+                Logger.log("Deobfuscation 完成, 当前版本: ${getTbVersion(context)}")
                 recordDeobfsRun("完成: 规则${countAll()}条")
-                DeobfuscationHelper.resetDeobfsFailCount(activity)
+                DeobfuscationHelper.resetDeobfsFailCount(context)
                 // 反混淆完成即落盘模块版本号(自动补扫的循环屏障)与贴吧版本
                 // (下次启动不再触发): 用户不点重启直接杀进程时同样生效
                 DeobfuscationHelper.saveDeobfsModuleId(DeobfuscationHelper.currentModuleId())
-                markDeobfsVersion(getTbVersion(activity))
+                markDeobfsVersion(getTbVersion(context))
                 if (transitionState(STATE_SCANNING, STATE_DONE)) {
-                    showTerminal(activity, "反混淆完成", "重启贴吧后新功能生效", true)
+                    showTerminal("反混淆完成", "重启贴吧后新功能生效", true)
                 }
             } finally {
-                watchdog.shutdownNow()
+                watchdog.shutdown()
             }
         } catch (e: Throwable) {
             XposedBridge.log(e)
@@ -384,24 +385,17 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
             Logger.log(e)
             // 看门狗已先行判超时(状态已切走)时不再重复计数
             if (transitionState(STATE_SCANNING, STATE_FAILED)) {
-                val failCount = DeobfuscationHelper.incDeobfsFailCount(activity)
+                val failCount = DeobfuscationHelper.incDeobfsFailCount(context)
                 recordDeobfsRun(
                     "失败#${failCount}: ${e.javaClass.simpleName}: ${e.message?.take(100) ?: "无信息"}"
                 )
                 showTerminal(
-                    activity,
                     "反混淆失败",
                     "处理失败(第${failCount}次)\n${Log.getStackTraceString(e).take(600)}",
                     false
                 )
             }
         }
-    }
-
-    private fun performDeobfuscation(context: Context, matchers: List<Matcher>) {
-        deobfuscation.setMatchers(matchers)
-        deobfuscation.dexkit(context, this)
-        deobfuscation.saveDexSignatureHashCode()
     }
 
     // 结束态 toast 降级: 面板不在(挂载失败/Activity 已销毁)时通知用户,
@@ -418,6 +412,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
     // 主线程调用: 构建并显示模态进度面板; 失败降级为 headless(返回 false)。
     // 重挂仅发生在 SCANNING 态, 按扫描中布局构建, 进度/文案恢复到当前值
     private fun attachDialogTo(activity: Activity): Boolean {
+        var created: AlertDialog? = null
         return try {
             val colors = PanelColors(isLightMode(activity))
             val dp = { v: Float -> dipToPx(activity, v) }
@@ -500,9 +495,16 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                 .setView(panel)
                 .setCancelable(true)
                 .create()
+            created = dialog
+            dialog.setOwnerActivity(activity)
             // 返回键 = 主动放弃等待: 扫描继续(headless), 完成态下规则/版本号已落盘,
             // 下次冷启动自然生效, 不提供任何打断扫描的手段
-            dialog.setOnCancelListener { dismissDialog() }
+            dialog.setOnCancelListener {
+                if (mDialog === dialog) {
+                    progressDismissed = true
+                    dismissDialog()
+                }
+            }
             dialog.show()
             // 卡片化窗口: 背景透明露出面板圆角, 宽度收窄至屏宽 82% 居中
             dialog.window?.apply {
@@ -521,6 +523,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
             mUiReady = true
             true
         } catch (e: Throwable) {
+            runCatching { created?.dismiss() }
             mUiReady = false
             logBoth("Deobfuscation 进度面板创建失败, 降级为无界面继续 -- $e")
             false
@@ -562,7 +565,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
     }
 
     // 结束态(完成/失败/超时): 面板就地切换标题/文案, 隐藏进度行, 显示自绘按钮
-    private fun showTerminal(activity: Activity, title: String, message: String, showRestart: Boolean) {
+    private fun showTerminal(title: String, message: String, showRestart: Boolean) {
         if (!mUiReady) {
             toastTerminal(message, showRestart)
             return
@@ -570,7 +573,9 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
         runOnUiThread {
             val dialog = mDialog
             val row = mButtonRow
-            if (dialog == null || row == null || !dialog.isShowing) {
+            val activity = dialog?.ownerActivity
+            if (activity == null || activity.isDestroyed || activity.isFinishing || row == null || !dialog.isShowing) {
+                dismissDialog()
                 toastTerminal(message, showRestart)
                 return@runOnUiThread
             }

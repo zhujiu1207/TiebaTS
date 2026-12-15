@@ -23,58 +23,92 @@ object Preferences {
         sTsPreferences.registerOnSharedPreferenceChangeListener(listener)
     }
 
+    @Synchronized
     fun remove(key: String) {
         sTsPreferences.edit().remove(key).apply()
     }
 
+    @Synchronized
     fun putBoolean(key: String, value: Boolean) {
         sTsPreferences.edit().putBoolean(key, value).apply()
     }
 
     @JvmStatic
-    fun getBoolean(key: String): Boolean = sTsPreferences.getBoolean(key, false)
+    fun getBoolean(key: String): Boolean = readTyped(false) { sTsPreferences.getBoolean(key, false) }
 
+    private inline fun <T> readTyped(default: T, read: () -> T): T = try {
+        read()
+    } catch (_: ClassCastException) {
+        default
+    }
+
+    @Synchronized
     fun putString(key: String, value: String) {
         sTsPreferences.edit().putString(key, value).apply()
     }
 
-    fun getString(key: String): String? = sTsPreferences.getString(key, null)
+    fun getString(key: String): String? = readTyped(null) { sTsPreferences.getString(key, null) }
 
-    // 数值档位偏好(字体缩放百分比等)读写: int 存储天然兼容设置备份的
-    // Number→Long 分支, 读取缺省值由调用方指定
+    @Synchronized
     fun putInt(key: String, value: Int) {
         sTsPreferences.edit().putInt(key, value).apply()
     }
 
-    fun getInt(key: String, defValue: Int): Int = sTsPreferences.getInt(key, defValue)
+    fun getInt(key: String, defValue: Int): Int = readTyped(defValue) { sTsPreferences.getInt(key, defValue) }
 
     // 整集合覆写: 供配置弹窗以勾选结果整体替换
+    @Synchronized
     fun putStringSet(key: String, values: Set<String>) {
         sTsPreferences.edit().putStringSet(key, values).apply()
     }
 
-    fun getStringSet(key: String): Set<String> = sTsPreferences.getStringSet(key, emptySet()) ?: emptySet()
+    fun getStringSet(key: String): Set<String> = readTyped(emptySet()) {
+        sTsPreferences.getStringSet(key, emptySet()) ?: emptySet()
+    }
 
     // 设置备份恢复专用(SettingsBackup.restore): 单事务把 TS_preferences 整体替换
     // 为备份快照——先清(preserveKeys 除外)再写, "恢复=回到备份时刻的完整快照",
     // 备份中不存在的设置项随清除回退默认值。preserveKeys 传设备本地键(日志目录/
     // 文件 uri): SAF 授权跨设备本就不可迁移, 保留现值让当前设备日志原样可用
     fun restoreAll(entries: Map<String, Any>, preserveKeys: Set<String>) {
-        val editor = sTsPreferences.edit()
-        for (key in sTsPreferences.all.keys) {
-            if (key !in preserveKeys) editor.remove(key)
+        restorePreferences(sTsPreferences, entries, preserveKeys)
+    }
+
+    internal fun restorePreferences(prefs: SharedPreferences, entries: Map<String, Any>, preserveKeys: Set<String>) {
+        val before = prefs.all
+        val changed = (before.keys + entries.keys).filter { key ->
+            key !in preserveKeys && before[key] != entries[key]
         }
-        for ((key, value) in entries) {
-            when (value) {
-                is Boolean -> editor.putBoolean(key, value)
-                is String -> editor.putString(key, value)
-                is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
-                is Long -> editor.putLong(key, value)
-                is Int -> editor.putInt(key, value)
-                is Float -> editor.putFloat(key, value)
-            }
+        val editor = prefs.edit()
+        for (key in changed) editor.writeValue(key, entries[key])
+        try {
+            check(editor.commit()) { "设置未能写入磁盘" }
+        } catch (failure: Throwable) {
+            runCatching {
+                synchronized(this) {
+                    val current = prefs.all
+                    val rollback = prefs.edit()
+                    for (key in changed) {
+                        if (current[key] == entries[key]) rollback.writeValue(key, before[key])
+                    }
+                    rollback.apply()
+                }
+            }.onFailure { failure.addSuppressed(it) }
+            throw failure
         }
-        editor.apply()
+    }
+
+    private fun SharedPreferences.Editor.writeValue(key: String, value: Any?) {
+        when (value) {
+            null -> remove(key)
+            is Boolean -> putBoolean(key, value)
+            is String -> putString(key, value)
+            is Set<*> -> putStringSet(key, value.filterIsInstance<String>().toSet())
+            is Long -> putLong(key, value)
+            is Int -> putInt(key, value)
+            is Float -> putFloat(key, value)
+            else -> error("不支持的设置类型")
+        }
     }
 
     // Config 通用读写: DeobfuscationHelper 的反混淆状态键(deobfs_version/
@@ -163,20 +197,10 @@ object Preferences {
         sTsConfig.edit().putString("sign_attempt", "$year:$dayOfYear:$count").apply()
     }
 
-    // 自动打开签到界面的当日标记: 语义与 putSignDate 不同——发起拉起即落盘,
-    // 不依赖用户是否完成签到("每天一次"是展示频控而非完成状态);
-    // 拉起失败时由调用方清除标记回滚, 让当天后续冷启动可重试
     fun putOpenSignDate(dayOfYear: Int, year: Int) {
         sTsConfig.edit()
             .putInt("open_sign_date", dayOfYear)
             .putInt("open_sign_year", year)
-            .apply()
-    }
-
-    fun clearOpenSignDate() {
-        sTsConfig.edit()
-            .remove("open_sign_date")
-            .remove("open_sign_year")
             .apply()
     }
 

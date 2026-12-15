@@ -4,7 +4,6 @@ import gm.tieba.tabswitch.bridge.LoadPackageParam
 import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.util.DexKitLoader
 import gm.tieba.tabswitch.util.Logger
-import gm.tieba.tabswitch.util.NativeCrashGuard
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 
@@ -47,6 +46,10 @@ class ModuleEntry : XposedModule() {
         // 兼容层先登记入口实例：此后 XposedBridge.log 才能走框架日志通道
         XposedBridge.attach(this)
         mProcessName = param.processName
+        // 框架名尽早缓存: XposedContext.load 的"npatch 系框架禁载 native 库"判定
+        // 依赖它(libdexkit 的 load 走此判定), 且预载崩溃必须在任何
+        // native 库加载之前完成判定
+        XposedInit.sFrameworkName = frameworkName
         // 早期日志 sink: 覆盖 XposedBridge.attach 之后、Logger 初始化之前的近零窗口。
         // 注意其真实兜底边界(2026-12-07 注释纠偏): Logger.log 首行 isEnabled() 在
         // Preferences.init 之前恒 false, sink 里的消息连 logcat 都不写; 真正兜底
@@ -62,24 +65,14 @@ class ModuleEntry : XposedModule() {
             }
         })
 
-        // 高频打点出口：每次 hook 回调进出各写一条到 native 环形缓冲。
-        // 用接口注入而非直接调用 NativeCrashGuard，避免 XposedBridge 反向依赖
-        // Logger 形成初始化环（NativeCrashGuard 依赖 Logger）。
-        XposedBridge.setTraceSink(object : XposedBridge.TraceSink {
-            override fun registerTag(tag: String): Int = NativeCrashGuard.tagId(tag)
-
-            override fun trace(id: Int, detail: String?) = NativeCrashGuard.traceId(id, detail)
-        })
-
         val init = XposedInit()
         mInit = init
         try {
             val modulePath = getModuleApplicationInfo().sourceDir
             init.initZygote(modulePath)
         } catch (tr: Throwable) {
-            // 取不到模块路径时 hide/check 原生库与 assets 均不可用(handleLoadPackage
-            // 构造 AssetManager 会因 sPath 未初始化重抛, 终止整个入口)，视为模块
-            // 整体失效，仅留日志
+            // 取不到模块路径时模块 assets 不可用(handleLoadPackage 构造 AssetManager
+            // 会因 sPath 未初始化重抛, 终止整个入口)，视为模块整体失效，仅留日志
             XposedBridge.log("onModuleLoaded: resolve module path failed: $tr")
             Logger.log("onModuleLoaded: resolve module path failed: $tr")
         }

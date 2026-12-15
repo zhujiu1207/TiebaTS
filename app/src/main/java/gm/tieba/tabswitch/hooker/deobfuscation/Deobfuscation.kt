@@ -3,13 +3,9 @@ package gm.tieba.tabswitch.hooker.deobfuscation
 import android.content.Context
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.logBoth
-import gm.tieba.tabswitch.dao.AcRules.countAll
 import gm.tieba.tabswitch.dao.AcRule
 import gm.tieba.tabswitch.dao.AcRule.Companion.create
-import gm.tieba.tabswitch.dao.AcRules.putRules
-import gm.tieba.tabswitch.dao.Preferences.putSignature
 import gm.tieba.tabswitch.util.DexKitLoader
-import gm.tieba.tabswitch.util.NativeCrashGuard
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.FindMethod
@@ -25,13 +21,7 @@ private const val DEFAULT_MAX_RULES_PER_MATCHER = 10
 
 class Deobfuscation : XposedContext() {
 
-    private val matchers: MutableList<Matcher> = ArrayList()
-    private lateinit var packageResource: String
-
-    fun setMatchers(matchers: List<Matcher>) {
-        this.matchers.clear()
-        this.matchers.addAll(matchers)
-    }
+    class ScanResult(val rules: List<AcRule>, val signature: Int)
 
     private fun <T> forEachProgressed(
         hooker: DeobfuscationHooker,
@@ -45,23 +35,13 @@ class Deobfuscation : XposedContext() {
         }
     }
 
-    fun dexkit(context: Context, hooker: DeobfuscationHooker) {
-        // 打点: 反混淆是用户怀疑的 native 崩溃源头。DexKit 走 JNI + 独立 native
-        // 内存, 一旦崩溃点落在 libdexkit.so 或 libart.so, 只有这些 mark 能证明
-        // "崩溃发生在反混淆阶段"
-        NativeCrashGuard.mark("deobf-start", "matchers=${matchers.size}")
+    fun dexkit(context: Context, hooker: DeobfuscationHooker, matchers: List<Matcher>): ScanResult {
         // 多级加载兜底(APK 直载/nativeLibraryDir/解包), 全链失败抛出,
         // 由 DeobfuscationHooker 既有的失败计数与熔断链路接管
         DexKitLoader.ensureLoaded(context)
-        packageResource = context.packageResourcePath
-        NativeCrashGuard.mark("deobf-dexkit-load", packageResource)
+        val packageResource = context.packageResourcePath
         val bridge = DexKitBridge.create(packageResource)
         Objects.requireNonNull(bridge)
-        NativeCrashGuard.mark("deobf-bridge-created", null)
-        // 成功写入至少一条规则的 matcher 数: DexKit 环境异常(so 加载失败/查询全挂)时
-        // 每个 matcher 都被逐条 catch 吞掉, 若仍按成功收尾, saveDexSignatureHashCode
-        // 会落盘签名+ruleCount(0), 下次启动判"规则库完整"永久跳过重建且熔断不触发,
-        // 用户陷入"规则异常"弹窗死循环。全零时抛出走失败计数/熔断路径
         var writtenMatchers = 0
         // 规则统一收口到扫描结束后单次批量写入: 逐条 insertAll 是每条一个 Room
         // 事务, 约百条规则即百次事务, 重建耗时线性放大
@@ -69,8 +49,6 @@ class Deobfuscation : XposedContext() {
         try {
             forEachProgressed(hooker, matchers) { matcher: Matcher ->
                 var wroteAny = false
-                // 逐 matcher 打点: 崩溃时能定位到具体特征, 而不是"反混淆整体"
-                NativeCrashGuard.mark("deobf-matcher", matcher.toString())
                 try {
                     val methodDataList = MethodDataList()
 
@@ -126,10 +104,8 @@ class Deobfuscation : XposedContext() {
         } finally {
             // native 内存随 bridge 释放, 失败路径(如规则解析异常)同样要归还
             bridge.close()
-            NativeCrashGuard.mark("deobf-bridge-closed", null)
         }
-        putRules(rulesToWrite)
-        if (matchers.isNotEmpty() && writtenMatchers == 0) {
+        if (writtenMatchers == 0) {
             throw IllegalStateException(
                 "全部 ${matchers.size} 个 matcher 均未产出规则, 疑似 DexKit 环境异常"
             )
@@ -139,20 +115,11 @@ class Deobfuscation : XposedContext() {
             // 落盘的规则条数偏少, 便于用户反馈时定位
             logBoth("Deobfuscation: 仅 ${writtenMatchers}/${matchers.size} 个 matcher 命中规则")
         }
+        val signature = ZipFile(packageResource).use { DeobfuscationHelper.dexSignatureHash(it) }
+        return ScanResult(rulesToWrite, signature)
     }
 
     private fun findMethod(bridge: DexKitBridge, baseMethodQuery: FindMethod, matcher: Matcher): MethodDataList {
         return bridge.findMethod(baseMethodQuery.matcher(matcher.methodMatcher))
-    }
-
-    fun saveDexSignatureHashCode() {
-        ZipFile(packageResource).use { apk ->
-            // 对所有 classes*.dex 计算组合摘要，避免只修改 classes2.dex 时漏检。
-            // durable: 写入后用户确认重启即杀进程, apply 的异步落盘可能丢失,
-            // 丢失会让重启后误判 dex 变更再走一遍反混淆
-            putSignature(DeobfuscationHelper.dexSignatureHash(apk), durable = true)
-        }
-        // 同时记录本次写入的规则条数, 供"dex 未变更"捷径做规则库完整性校验
-        DeobfuscationHelper.saveRuleCount(countAll())
     }
 }

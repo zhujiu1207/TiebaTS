@@ -22,19 +22,18 @@ class AutoRefresh : XposedContext(), IHooker, Obfuscated {
 
     override fun hook() {
         findRule(matchers()) { _, clazz, method ->
+            val targetClass = findClass(clazz)
+            // 同一刷新时间字符串也出现在缓存过期判断(无参 boolean 方法)中；
+            // 只能替换 x0(boolean) 这一刷新判定，不能把缓存有效期判断一并钉死。
             val md = XposedHelpers.findMethodExactIfExists(
-                findClass(clazz),
+                targetClass,
                 method,
                 Boolean::class.javaPrimitiveType
-            ) ?: XposedHelpers.findMethodExactIfExists(
-                findClass(clazz),
-                method
-            )
-            // 按返回类型安全化: 签名定位无法保证目标返回 boolean, 统一走
-            // safeConstantFor——本地拷贝的零值函数曾缺 Short/Byte/Char 分支,
-            // 目标返回这些类型时会被置 null 在宿主调用点拆箱 NPE
+            )?.takeIf {
+                it.returnType == Boolean::class.javaPrimitiveType
+            }
             md?.let { hookReplaceMethod(it) { param ->
-                safeConstantFor((param.method as java.lang.reflect.Method).returnType, 0, false)
+                false
             } }
         }
     }

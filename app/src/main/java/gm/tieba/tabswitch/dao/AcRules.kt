@@ -57,25 +57,22 @@ object AcRules {
         db = OpenHelper(context).writableDatabase
     }
 
-    fun dropAllRules() {
-        db.execSQL("DELETE FROM `AcRule`")
-    }
-
     // 批量写入: 单事务合并(逐条事务时反混淆重建约百条规则即百次 fsync,
     // 重建耗时线性下降)
-    fun putRules(rules: List<AcRule>) {
-        if (rules.isEmpty()) return
+    fun replaceRules(rules: List<AcRule>) {
+        require(rules.isNotEmpty())
         db.beginTransaction()
         try {
-            val stmt = db.compileStatement(
+            db.execSQL("DELETE FROM `AcRule`")
+            db.compileStatement(
                 "INSERT INTO `AcRule`(`matcher`,`class`,`method`) VALUES(?,?,?)"
-            )
-            for (rule in rules) {
-                stmt.clearBindings()
-                stmt.bindString(1, rule.matcher)
-                stmt.bindString(2, rule.clazz)
-                stmt.bindString(3, rule.method)
-                stmt.executeInsert()
+            ).use { stmt ->
+                for (rule in rules) {
+                    stmt.bindString(1, rule.matcher)
+                    stmt.bindString(2, rule.clazz)
+                    stmt.bindString(3, rule.method)
+                    check(stmt.executeInsert() != -1L) { "规则写入未生效" }
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -129,6 +126,11 @@ object AcRules {
         }
     }
 
+    fun findRuleClasses(matcher: String): Set<String> = distinctClasses(loadMatch(listOf(matcher)))
+
+    internal fun distinctClasses(rules: List<AcRule>): Set<String> =
+        rules.mapTo(linkedSetOf()) { it.clazz }
+
     // 批量版缺失判定: 启动路径对约 50 个 matcher 逐一查询时, 合并为单条 IN 查询
     fun findMissing(matchers: List<String>): List<String> {
         if (matchers.isEmpty()) return emptyList()
@@ -148,7 +150,7 @@ object AcRules {
         val step = maxOf(1, total / n)
         val out = ArrayList<AcRule>(n)
         db.rawQuery(
-            "SELECT `id`,`matcher`,`class`,`method` FROM `AcRule` WHERE (`id` % ?) = 1 LIMIT ?",
+            "SELECT `id`,`matcher`,`class`,`method` FROM `AcRule` WHERE (`id` % ?) = 0 ORDER BY `id` LIMIT ?",
             arrayOf(step.toString(), n.toString())
         ).use { cursor ->
             while (cursor.moveToNext()) {

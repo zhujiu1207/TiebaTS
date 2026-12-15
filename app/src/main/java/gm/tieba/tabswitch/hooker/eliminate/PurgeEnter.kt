@@ -28,7 +28,8 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
     }
 
     override fun hook() {
-        try {   // 12.56.4.0+ 禁用WebView进吧页 (包名为 enterForum, 注意大小写)
+        val purge = getBoolean("purge_enter")
+        if (purge) try {
             hookReplaceMethod(
                 findFirstMethodByExactReturnType(
                     "com.baidu.tieba.enterForum.helper.HybridEnterForumHelper",
@@ -52,7 +53,7 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
                     "com.baidu.tieba.enterforum.home.EnterForumTabFragment", sClassLoader
                 ) != null
             ) {
-                purgeEnterWebView()
+                purgeEnterWebView(purge)
             } else {
                 // 静默漂移会让"hook 注册成功"表象下净化整体无生效路径, 留痕
                 logBoth("PurgeEnter: EnterForumTabFragment 类不存在(包名/混淆漂移), H5 净化放弃")
@@ -64,12 +65,13 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
 
     // 22.11+: 进吧Tab渲染于TbWebView, 页面加载完成后注入脚本净化。
     // H5加载时机不定且久不进Tab后贴吧会重载H5(净化脚本随旧文档消失,
-    // 且文档更换后 observer 失效), 故注入不能是一次性短窗口: onPrimary后按秒
-    // 持续轮询注入, 脚本幂等(动作扫描每轮执行, 标记只拦 observer 注册),
-    // 页面任何时刻重载完成都会在下一秒被重新驱动。
+    // 且文档更换后 observer 失效), 故注入不能是一次性短窗口: onPrimary后
+    // 持续轮询注入(前10秒250ms快拍覆盖加载/重载窗口, 之后1秒慢拍), 脚本
+    // 幂等(动作扫描每轮执行, 标记只拦 observer 注册), 页面任何时刻重载
+    // 完成都会在下一拍被重新驱动。
     // 只收集Fragment自身视图子树内的WebView并要求isShown, 不影响其它Tab;
     // Fragment视图不可见(切走)即休眠, onPrimary/应用恢复回进吧时重新拉起。
-    private fun purgeEnterWebView() {
+    private fun purgeEnterWebView(purge: Boolean) {
         val enterFragmentClass = findClass("com.baidu.tieba.enterforum.home.EnterForumTabFragment")
         // 隐藏首页后原生读不到访问足迹(脚本说明见 companion 注释), 进吧页注入兜底脚本。
         // 两个脚本逐字迁自本文件原内嵌常量至 assets(2026-11-17)。与旧内嵌常量的
@@ -78,11 +80,11 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         // 脚本判空)仍注册——loadUrl 钩点与 JS 脚本无依赖关系, 函数结构不应放大降级
         // 范围(2026-12-07 修正: 旧实现 assets 失败时整函数 return, 根治钩点随之
         // 静默消失, 降级口径与注释声明不一致)
-        val purgeScript = getAssetFileContent("PurgeEnter.js")
-        if (purgeScript == null) {
+        val purgeScript = if (purge) getAssetFileContent("PurgeEnter.js") else null
+        if (purge && purgeScript == null) {
             logBoth("PurgeEnter: PurgeEnter.js assets 读取失败, H5 净化放弃(assets 路径异常?)")
         }
-        val footFixScript = if (purgeScript != null && getBoolean("home_recommend")) {
+        val footFixScript = if (getBoolean("home_recommend")) {
             getAssetFileContent("PurgeEnterFootFix.js")
         } else null
         // 双tab页纠正脚本(方案A, 2026-12-02): 云端下发 forum_enter_url 指向
@@ -90,40 +92,46 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         // 路径判定, 不受下发 URL 参数形态影响(Java 层 loadUrl 拦截因形态
         // 不匹配失效的教训); 脚本自身按路径短路, mainPage 上零开销。
         // 脚本读取失败(null)仅该 H5 兜底不注入, Java 层钩点照常注册
-        val forumFixScript = if (purgeScript != null) getAssetFileContent("PurgeEnterForumFix.js") else null
+        val forumFixScript = if (purge) getAssetFileContent("PurgeEnterForumFix.js") else null
+        val scripts = listOfNotNull(forumFixScript, footFixScript, purgeScript)
         fun startPolling(fragment: Any) {
+            if (scripts.isEmpty()) return
             mPollRunnable?.let { mHandler.removeCallbacks(it) }
             val poll = object : Runnable {
-                private var attempts = 0
-                // 连续不可见计数: 切走/退出页面后立即停止轮询, 避免每秒空转
-                // 最长 1 小时并强持有 fragment(下次 onPrimary/onResume 会重新拉起)
-                private var invisibleStreak = 0
+                // 连续不可见上限改按时间差计(2026-12-13): 前10秒250ms快拍下若仍
+                // 按拍数计, 15拍会从15秒缩水成3.75秒, 切走瞬间误停注入窗口;
+                // 两端同用 elapsedRealtime 单一时钟源, 避免混用时钟下溢
+                private var lastSeenMs = android.os.SystemClock.elapsedRealtime()
+                // 兜底上限同样按墙钟计
+                private val startMs = lastSeenMs
                 override fun run() {
-                    attempts++
                     var viewVisible = false
                     try {
                         val view = XposedHelpers.callMethod(fragment, "getView") as? View
                         if (view != null) {
                             viewVisible = view.isShown
                             if (viewVisible) {
+                                lastSeenMs = android.os.SystemClock.elapsedRealtime()
                                 val webs = ArrayList<android.webkit.WebView>()
                                 collectWebViews(view, webs)
                                 for (web in webs) {
                                     if (!web.isShown) continue
-                                    // purgeScript 为 null(assets 读取失败)时轮询照跑但
-                                    // 注入降级为仅 forumFix, 不再整链放弃(2026-12-07)
-                                    forumFixScript?.let { web.evaluateJavascript(it, null) }
-                                    purgeScript?.let { injectInto(web, it, footFixScript) }
+                                    scripts.forEach { web.evaluateJavascript(it, null) }
                                 }
                             }
                         }
                     } catch (ignored: Throwable) {
                     }
-                    if (viewVisible) invisibleStreak = 0 else invisibleStreak++
-                    // 进吧Tab可见期间持续补注入; 连续不可见或超长兜底上限后停止,
-                    // 下次 onPrimary/恢复 会重新拉起
-                    if (invisibleStreak < MAX_INVISIBLE_STREAK && attempts < MAX_POLL_ATTEMPTS) {
-                        mHandler.postDelayed(this, POLL_INTERVAL_MS)
+                    // 进吧Tab可见期间持续补注入; 连续不可见超15秒或运行超1小时
+                    // 兜底上限后停止, 下次 onPrimary/恢复 会重新拉起
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (nowMs - lastSeenMs < MAX_INVISIBLE_STREAK_MS &&
+                        nowMs - startMs < MAX_POLL_DURATION_MS
+                    ) {
+                        // 前10秒250ms快拍: 覆盖加载/文档重载窗口, H5重载完成后
+                        // 至多250ms即被重新驱动净化; 之后回1秒慢拍降开销
+                        val interval = if (nowMs - startMs < FAST_POLL_WINDOW_MS) FAST_POLL_INTERVAL_MS else POLL_INTERVAL_MS
+                        mHandler.postDelayed(this, interval)
                     } else if (mPollRunnable === this) {
                         // 自停时解除自引用: 停止后的 Runnable 仍强持有 fragment 及其
                         // 视图树, hooker 实例进程级存活会让该 Fragment 永久无法回收
@@ -153,6 +161,7 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         } catch (tr: Throwable) {
             logBoth("PurgeEnter: onResume 兜底注册失败 -- $tr")
         }
+        if (!purge) return
         // 双tab页 Java 层根治(2026-12-05): 宿主 schema 重写器链(hs6→n66)会把
         // 白名单模块(hybrid-main-forumtab 等 15 个)的 H5 URL 无差别追加
         // "/hybrid" 段。/hybrid 页面按 AB 实验 22.13_forumentry_new_a 渲染双tab页
@@ -210,15 +219,6 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
         }
     }
 
-    private fun injectInto(web: android.webkit.WebView, purge: String, footFix: String?) {
-        // 回调=true(页面已带标记)不再进入复验降频: 2026-11-24 真机实锤——标记在但
-        // 内容文档可能已更换(observer 挂在旧 document 上), 每轮重复 evaluate 才
-        // 能在新文档上重跑动作扫描(脚本幂等且短路范围已收窄, 见 PurgeEnter.js
-        // 文件头注释)。代价是每秒一次跨 JavaBridge 的脚本编译执行, 可接受
-        footFix?.let { web.evaluateJavascript(it, null) }
-        web.evaluateJavascript(purge, null)
-    }
-
     private fun collectWebViews(view: View, out: MutableList<android.webkit.WebView>) {
         if (view is android.webkit.WebView) {
             out.add(view)
@@ -234,10 +234,15 @@ class PurgeEnter : XposedContext(), IHooker, Obfuscated {
     companion object {
         private const val FIRST_POLL_DELAY_MS = 100L
         private const val POLL_INTERVAL_MS = 1000L
-        // 兜底上限: 1小时后停止, 正常由 Tab切走休眠/onPrimary 重新拉起
-        private const val MAX_POLL_ATTEMPTS = 3600
+        // 快拍窗口与间隔(2026-12-13): 进吧后前10秒每250ms注入一拍, H5加载
+        // 慢或文档重载时净化至多滞后一拍(250ms)而非1秒; 10秒后回慢拍,
+        // 稳态开销与旧版相同
+        private const val FAST_POLL_WINDOW_MS = 10000L
+        private const val FAST_POLL_INTERVAL_MS = 250L
+        // 1小时兜底上限(墙钟计, 快慢拍混跑下不再等价于拍数)
+        private const val MAX_POLL_DURATION_MS = 3600_000L
         // 连续 15 秒不可见即停止轮询(防 fragment 强引用长持 + 每秒空转)
-        private const val MAX_INVISIBLE_STREAK = 15
+        private const val MAX_INVISIBLE_STREAK_MS = 15000L
 
         // 进吧页 H5 净化脚本已迁至 assets/PurgeEnter.js、足迹兜底脚本迁至
         // assets/PurgeEnterFootFix.js(2026-11-17, 行为不变):

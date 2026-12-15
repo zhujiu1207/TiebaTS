@@ -1,5 +1,8 @@
 package gm.tieba.tabswitch.hooker.deobfuscation
 
+import gm.tieba.tabswitch.dao.AcRule
+import gm.tieba.tabswitch.dao.AcRules
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -11,6 +14,41 @@ import org.junit.Test
  * 比较, 任何一位不可解析(带字母后缀等)整体判不满足。
  */
 class DeobfuscationHelperTest {
+
+    @Test
+    fun emptyRuleStoreNeverCountsAsComplete() {
+        for (expected in listOf(-1, 0, 53)) {
+            assertFalse(DeobfuscationHelper.ruleCountMatches(expected, 0))
+        }
+    }
+
+    @Test
+    fun legacyStoresRequireRowsAndRecordedCountsMustMatch() {
+        assertTrue(DeobfuscationHelper.ruleCountMatches(-1, 1))
+        assertTrue(DeobfuscationHelper.ruleCountMatches(53, 53))
+        assertFalse(DeobfuscationHelper.ruleCountMatches(53, 52))
+        assertFalse(DeobfuscationHelper.ruleCountMatches(53, 54))
+        assertFalse(DeobfuscationHelper.ruleCountMatches(0, 1))
+    }
+
+    @Test
+    fun recognizesConstructorsWithoutAcceptingMissingMethods() {
+        assertTrue(DeobfuscationHelper.hasRuleTarget(String::class.java, "<init>"))
+        assertFalse(DeobfuscationHelper.hasRuleTarget(Runnable::class.java, "<init>"))
+        assertTrue(DeobfuscationHelper.hasRuleTarget(String::class.java, "length"))
+        assertFalse(DeobfuscationHelper.hasRuleTarget(String::class.java, "missingMethod"))
+    }
+
+    @Test
+    fun tabControllerReadAndWriteRulesShareOneRegistration() {
+        val matcher = "has_show_message_tab_tips"
+        val rules = listOf(
+            AcRule.create(matcher, "com.baidu.tieba.npf", "T"),
+            AcRule.create(matcher, "com.baidu.tieba.npf", "c0"),
+            AcRule.create(matcher, "com.baidu.tieba.ndf", "T")
+        )
+        assertEquals(listOf("com.baidu.tieba.npf", "com.baidu.tieba.ndf"), AcRules.distinctClasses(rules).toList())
+    }
 
     @Before
     fun setUp() {

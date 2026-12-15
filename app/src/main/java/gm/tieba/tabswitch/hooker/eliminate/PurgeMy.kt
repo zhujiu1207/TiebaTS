@@ -34,17 +34,6 @@ class PurgeMy : XposedContext(), IHooker, Obfuscated {
             }
     }
 
-    private fun filterMyTabNewSid(json: JSONArray): JSONArray {
-        val filtered = JSONArray()
-        for (i in 0 until json.length()) {
-            val currTest = runCatching { json.getJSONObject(i) }.getOrNull() ?: continue
-            if (!currTest.optString("sid").startsWith(MY_TAB_NEW_SID_PREFIX)) {
-                filtered.put(currTest)
-            }
-        }
-        return filtered
-    }
-
     private fun purgeProfileDataRes(param: XC_MethodHook.MethodHookParam) {
         // 度小满钱包（有钱花）
         purgeField(param.thisObject, "finance_tab", null)
@@ -96,7 +85,7 @@ class PurgeMy : XposedContext(), IHooker, Obfuscated {
                 JSONArray::class.java
             ) { param ->
                 val currentABTestJson = param.args[0] as? JSONArray ?: return@hookBeforeMethod
-                param.args[0] = filterMyTabNewSid(currentABTestJson)
+                param.args[0] = currentABTestJson.withoutAbTestSid(MY_TAB_NEW_SID_PREFIX)
             }
         }.onFailure {
             logBoth("PurgeMy: hook parseJSONArray 失败 -- ${it.javaClass.simpleName}")

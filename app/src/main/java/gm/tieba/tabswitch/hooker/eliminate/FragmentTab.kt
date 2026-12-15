@@ -3,6 +3,7 @@ package gm.tieba.tabswitch.hooker.eliminate
 import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.AcRules.findRule
+import gm.tieba.tabswitch.dao.AcRules.findRuleClasses
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
 import gm.tieba.tabswitch.hooker.IHooker
 import gm.tieba.tabswitch.hooker.Obfuscated
@@ -56,20 +57,20 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
         if (retailStoreDelegateClass == null && getBoolean("retail_store") &&
             DeobfuscationHelper.isTbSatisfyVersionRequirement("22.12.0.0")
         ) {
-            // 22.12 起规则锚点("retailStore" 字符串常量)已移出 delegate 类, DexKit
-            // 组合特征不再成立, 按版本硬编码兜底: delegate 为未混淆 RetailStoreFragment
-            // 的绑定类(22.12=loe, 22.13=sqe, 22.14=zse, 22.15=lue, 22.15.5.0=k6f;
-            // 均含 createFragmentTabStructure + "retailStore" + MainTabCommonIndicator
-            // 强转, 形态一致, lue→k6f 方法布局同构 len=4202, 差异仅 drawable 资源 id)。绑定前校验
-            // createFragmentTabStructure 仍存在, 类名再漂移时静默放弃
+            // 仅规则未命中时兜底。22.14=zse、22.15.1.1=lue、22.15.5.0=k6f
+            // 均继承 FragmentDelegate，无参 createFragmentTabStructure 创建小卖部页(type=5)。
             runCatching {
+                val delegate = findClass("com.baidu.tbadk.mainTab.FragmentDelegate")
+                val structure = findClass("com.baidu.tbadk.mainTab.FragmentTabStructure")
                 val fallback = listOf(
                     "com.baidu.tieba.k6f", "com.baidu.tieba.lue",
                     "com.baidu.tieba.zse", "com.baidu.tieba.sqe",
                     "com.baidu.tieba.loe"
                 ).firstOrNull { name ->
                     runCatching {
-                        findClass(name).methods.any { it.name == "createFragmentTabStructure" }
+                        val candidate = findClass(name)
+                        delegate.isAssignableFrom(candidate) &&
+                            candidate.getDeclaredMethod("createFragmentTabStructure").returnType == structure
                     }.getOrDefault(false)
                 }
                 if (fallback != null) {
@@ -103,7 +104,7 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
         // 整段隔离: findFirstMethodByExactType 在方法漂移时抛 NoSuchMethodError,
         // 不包裹会让 hook() 中断, 此前已注册的功能与该功能一起全灭
         runCatching {
-            findRule("has_show_message_tab_tips") { _, clazz, _ ->
+            findRuleClasses("has_show_message_tab_tips").forEach { clazz ->
                 val method = findFirstMethodByExactType(clazz, ArrayList::class.java)
                 hookBeforeMethod(method) { param ->
                 // 联合短路: fragment_tab 常驻 activeHookerKeys(规则解析与 retailStore

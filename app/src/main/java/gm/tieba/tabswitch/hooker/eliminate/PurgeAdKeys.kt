@@ -94,7 +94,16 @@ internal object PurgeAdKeys {
     //                    22.12 x7d/l3d, 22.13 o9d/k3d, 22.14 vbd/r5d, 22.15 xcd/wcd,
     //                    22.15.5.0 nnd/ond, 经 CommentTemplateAdapter.submitList 灌入;
     //                    22.11 无此键)
+    //   nps_card         不是模板卡键: PbNpsCardParser 生成的列表键为
+    //                    pb_nps_card_<card_id>, 按动态前缀单独识别。
     internal val SCORING_TEMPLATE_KEYS = setOf("bawu_score_card", "comment_scoring")
+    internal const val NPS_CARD_KEY_PREFIX = "pb_nps_card_"
+
+    internal fun isDynamicNpsCardKey(key: String): Boolean {
+        if (!key.startsWith(NPS_CARD_KEY_PREFIX)) return false
+        val cardId = key.removePrefix(NPS_CARD_KEY_PREFIX)
+        return cardId.isNotEmpty() && cardId.all(Char::isDigit)
+    }
 
     // 合成卡键: 打分卡可能内嵌于外层合成卡载荷——字面量已并入 Fs9Api.
     // COMPOSITE_CARD_KEYS 单一事实源, 消费方(Fs9Api.filterByCardKeys 默认参)直接取用

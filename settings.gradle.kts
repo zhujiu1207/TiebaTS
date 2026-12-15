@@ -7,9 +7,9 @@ pluginManagement {
     plugins {
         // AGP 8.13.2 / Gradle 8.13 / Kotlin 1.9.21：
         // api102 迁移验证过的组合，支持 compileSdk 37 的平台头与 16KB page 对齐链路
-        id("com.android.application") version "8.13.2"
-        id("com.android.library") version "8.13.2"
-        id("org.jetbrains.kotlin.android") version "1.9.21"
+        id("com.android.application") version "9.5.3"
+        id("com.android.library") version "9.5.3"
+        id("org.jetbrains.kotlin.android") version "2.2.10"
         // KSP 插件声明已删(2026-12-07 审查清理): Room 移除后全工程无 ksp() 用法
     }
 }

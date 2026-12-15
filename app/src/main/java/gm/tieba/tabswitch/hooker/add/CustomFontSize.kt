@@ -11,6 +11,7 @@ import android.widget.TextView
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.bridge.XC_MethodHook
 import gm.tieba.tabswitch.bridge.XposedHelpers
+import gm.tieba.tabswitch.dao.FontScale
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
 import gm.tieba.tabswitch.dao.Preferences.getInt
 import gm.tieba.tabswitch.dao.Preferences.putBoolean
@@ -60,6 +61,11 @@ import gm.tieba.tabswitch.widget.TbToast.Companion.showTbToast
  * 全部钩点目标为未混淆类（TbConfig/TbWebView）或三版本形状同构的混淆类
  * （jfe→i4e→c3e 与 v3e→ysd→wrd 轮换，方法布局逐行一致），单点注册失败降级
  * 留痕。
+ *
+ * 职责边界（审查补记）：toast_widen 钩点（BdUtilHelper.showToast 加宽）是
+ * 基建级全局行为而非字体缩放，挂在本 hooker 下是复用"主开关+配置弹窗"的
+ * 注册门与激活键——主开关关闭时回调首行即 return（宿主原样），语义上等价
+ * 于未挂钩。若未来出现独立于字体设置的加宽需求，先拆独立 hooker 再动此处。
  */
 class CustomFontSize : XposedContext(), IHooker {
 
@@ -189,12 +195,12 @@ class CustomFontSize : XposedContext(), IHooker {
         const val KEY_LZL_SCALE = "custom_font_lzl_scale"
 
         /** 缩放档位边界（%），与设置弹窗滑条一致。 */
-        const val SCALE_MIN = 50
-        const val SCALE_MAX = 200
-        const val SCALE_DEFAULT = 100
+        const val SCALE_MIN = FontScale.MIN
+        const val SCALE_MAX = FontScale.MAX
+        const val SCALE_DEFAULT = FontScale.DEFAULT
 
         /** 读缩放档位。 */
-        fun scaleOf(key: String): Int = getInt(key, SCALE_DEFAULT)
+        fun scaleOf(key: String): Int = FontScale.normalize(getInt(key, SCALE_DEFAULT).toLong())
 
         /**
          * after 缩放原生字号链返回值（dimen 像素）。开关关闭或比例=100 时不改

@@ -39,7 +39,7 @@ class TbToast : XposedContext(), Obfuscated {
 
         // 线程安全性: 反射调用段经 runOnUiThread 切主线程, resolveToastMethod 的
         // 规则库查询在调用线程执行(后台线程查询 SQLite 反而更安全);
-        // 不标注 @MainThread——TraceChecker 从后台线程直接调用是受支持的用法
+        // 不标注 @MainThread——从后台线程直接调用是受支持的用法
         @JvmStatic
         fun showTbToast(text: String?, duration: Int) {
             // resolveToastMethod 内部走 AcRules.findRule → ruleDao(lateinit): 进程

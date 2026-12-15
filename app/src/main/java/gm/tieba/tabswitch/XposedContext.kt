@@ -40,17 +40,55 @@ abstract class XposedContext {
         }
 
         // 加载顺序兜底: 设备支持的 ABI 依序尝试。双 ABI 打包(32 位宿主兼容)曾于
-        // 2026-11-25 恢复过一天后整体移除(v7a 的 libhide/libcheck 产物未经真机
+        // 2026-11-25 恢复过一天后整体移除(v7a 产物未经真机
         // 32 位进程验证, 用户真机暴露闪退), 候选遍历结构保留: 单 ABI 打包时列表
         // 退化为单条, 行为与直接单路径加载等价, suppressed 链仍完整可排查
         @JvmStatic
         fun abiCandidatesForCurrentProcess(): List<String> = Build.SUPPORTED_ABIS.toList()
 
+        // 翻译运行时判定: ABI 表首位为 x86 系且含 arm64-v8a, 即进程跑在模拟器的
+        // arm→x86 转译层上( MuMu/LDPlayer 的 houdini 类环境)。arm64 真机首位是
+        // arm64-v8a, 32 位-only 环境不含 arm64-v8a, 均不会误判
+        @JvmStatic
+        fun isTranslatedRuntime(): Boolean {
+            val abis = Build.SUPPORTED_ABIS
+            return abis.firstOrNull()?.startsWith("x86") == true && "arm64-v8a" in abis
+        }
+
+        // npatch 系框架判定: 框架名含 npatch/vector(大小写不敏感)。
+        // 2026-12-11 MuMu 实证: npatch loader 为模块 dex 建立的类加载器命名空间下,
+        // 任何 arm64 库加载( zip 内嵌直载与解包后的文件路径 System.load 均如此)都会
+        // 让翻译层 native_bridge3_loadLibraryExt → houdini 跳进不可执行内存 SIGSEGV
+        // (崩在 linker 的 solist_get_head), 发生在 System.load 内部, Java 层
+        // UnsatisfiedLinkError 兜底接不住。同进程宿主命名空间的 arm64 加载完全正常
+        // (禁用模块后宿主正常启动佐证), 但模块侧无法把加载改挂到宿主命名空间。
+        // LSPatch(雷电)/LSPosed 真机不受影响: 前者翻译运行时一直工作正常, 后者非翻译
+        // (2026-12-13 注释纠偏: 原提及的 libhide native_init 装载通道已随 hide 功能
+        //  移除, 本判定现存唯一消费方是 libdexkit 加载)
+        @JvmStatic
+        fun isNpatchTranslatedRuntime(): Boolean {
+            if (!isTranslatedRuntime()) return false
+            val name = (XposedInit.sFrameworkName ?: return false).lowercase()
+            return "npatch" in name || "vector" in name
+        }
+
         @JvmStatic
         protected fun load(filename: String) {
-            // 遍历设备 ABI 候选依次尝试(当前单 arm64 打包, 首位即命中); 不匹配
-            // 位宽/缺失条目的失败以 UnsatisfiedLinkError 归入 errors 继续下一候选,
-            // 全败时 suppressed 链完整落盘供排查
+            // npatch 系框架 + 翻译运行时: 模块命名空间的 arm64 库加载必 SIGSEGV 且
+            // 不可捕获(见 isNpatchTranslatedRuntime 注释), 直接抛 ULE 走各调用方的
+            // 既有降级链——dexkit 预载/扫描期失败走反混淆熔断。抛前留日志, 让
+            // native 加载被禁用的原因在框架日志中可查
+            if (isNpatchTranslatedRuntime()) {
+                val linkError = UnsatisfiedLinkError(
+                    "load($filename) disabled: npatch translated runtime loads arm64 libs in " +
+                    "module namespace SIGSEGV (uncatchable), DexKit disabled"
+                )
+                XposedBridge.log(linkError)
+                throw linkError
+            }
+            // 原生运行时: 遍历设备 ABI 候选依次尝试(当前单 arm64 打包, 首位即命中);
+            // 不匹配位宽/缺失条目的失败以 UnsatisfiedLinkError 归入 errors 继续下一
+            // 候选, 全败时 suppressed 链完整落盘供排查
             val soPaths = abiCandidatesForCurrentProcess().map { abi -> "$sPath!/lib/$abi/lib$filename.so" }
             val errors = mutableListOf<Throwable>()
 

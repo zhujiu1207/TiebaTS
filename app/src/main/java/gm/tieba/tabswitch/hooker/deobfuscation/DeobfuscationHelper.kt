@@ -143,11 +143,15 @@ object DeobfuscationHelper {
         }
     }
 
-    fun isRuleStoreIntact(): Boolean {
+    internal fun ruleCountMatches(expected: Int, actual: Int): Boolean =
+        actual > 0 && (expected < 0 || actual == expected)
+
+    fun isRuleStoreIntact(matchers: List<Matcher>): Boolean {
         val expected = getRuleCount()
         val actual = AcRules.countAll()
         // 旧版本未记录预期条数: 降级为"非空即通过", 只拦截库被清空的场景
-        if (if (expected < 0) actual > 0 else actual == expected) {
+        if (ruleCountMatches(expected, actual)) {
+            if (AcRules.findMissing(matchers.map { it.toString() }).isNotEmpty()) return false
             // 条数完整再验内容: 抽样规则的 class 必须能在宿主 ClassLoader 里加载、
             // method 必须在该类(含父类)上真实存在——拦"条数对但内容错"(特征歧义
             // 写入错误目标/历史脏规则)。类加载失败不判无效: 宿主 dex 校验已保证
@@ -173,12 +177,16 @@ object DeobfuscationHelper {
             val valid = runCatching {
                 val clazz = XposedHelpers.findClassIfExists(rule.clazz, XposedContext.sClassLoader)
                     ?: return@runCatching null // 类不存在: 版本门槛外的旧规则, 不算内容错
-                clazz.declaredMethods.any { it.name == rule.method } ||
-                    clazz.methods.any { it.name == rule.method }
+                hasRuleTarget(clazz, rule.method)
             }.getOrNull()
             if (valid == false) broken++
         }
         return broken
+    }
+
+    internal fun hasRuleTarget(clazz: Class<*>, name: String): Boolean = when (name) {
+        "<init>" -> clazz.declaredConstructors.isNotEmpty()
+        else -> clazz.declaredMethods.any { it.name == name } || clazz.methods.any { it.name == name }
     }
 
     // 反混淆关键事件记录(与日志开关无关, 与失败计数同类): 开始/跳过/自愈/成败

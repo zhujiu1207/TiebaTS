@@ -18,20 +18,116 @@ import org.json.JSONObject
 class SettingsBackupTest {
 
     @Test
+    fun rejectsDamagedUtf8ButPreservesAnActualReplacementCharacter() {
+        val text = SettingsBackup.buildBackupJson(mapOf("content_filter" to "贴\uFFFD"))
+        val bytes = text.toByteArray()
+        assertEquals("贴\uFFFD", SettingsBackup.parseBackupBytes(bytes).entries["content_filter"])
+        bytes[bytes.indexOfFirst { it < 0 }] = 0xff.toByte()
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SettingsBackup.parseBackupBytes(bytes)
+        }
+    }
+
+    @Test
+    fun rejectsMultipleDocumentsAndTrailingContentBeforeReplacement() {
+        for (version in 1..2) {
+            val empty = """{"type":"TiebaTS_settings","version":$version,"prefs":{}}"""
+            val valid = SettingsBackup.buildBackupJson(mapOf("collect_snapshot" to true))
+            for (text in listOf(empty + valid, valid + " garbage", empty + "\u0000")) {
+                org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                    SettingsBackup.parseBackup(text)
+                }
+            }
+            assertTrue(SettingsBackup.parseBackup("\uFEFF$empty\r\n").entries.isEmpty())
+        }
+    }
+
+    @Test
+    fun rejectsDuplicateNamesAfterUnescapingAtEveryLevel() {
+        for (version in 1..2) {
+            val header = """{"type":"TiebaTS_settings","version":$version,"prefs":"""
+            val entry = """"collect_snapshot":{"t":"b","v":true}"""
+            for (body in listOf(
+                """{$entry},"prefs":{}""", """{$entry},"pr\u0065fs":{}""",
+                """{$entry},"version":$version""", """{$entry,$entry}""",
+                """{"collect_snapshot":{"t":"b","v":false,"v":true}}""",
+                """{$entry},"extra":[{"key":0,"key":1}]"""
+            )) {
+                org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                    SettingsBackup.parseBackup("$header$body}")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun validatesNestedMetadataWithoutMisreadingEscapedText() {
+        val header = """{"type":"TiebaTS_settings","version":2,"prefs":{},"extra":"""
+        for (extra in listOf("[0,]", """{"x":true,}""", "[01]", "\"\\u+123\"", "[".repeat(150) + "]".repeat(150))) {
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                SettingsBackup.parseBackup("$header$extra}")
+            }
+        }
+        val value = "\"prefs\":{},\\\"\r\n\t贴吧🎉"
+        val text = SettingsBackup.buildBackupJson(mapOf("content_filter" to value, "user_filter" to value))
+        val result = SettingsBackup.parseBackup(text)
+        assertEquals(value, result.entries["content_filter"])
+        assertEquals(value, result.entries["user_filter"])
+    }
+
+    @Test
+    fun obsoleteOnlyBackupCannotReplaceCurrentSettings() {
+        for (version in 1..2) {
+            val text = """{"type":"TiebaTS_settings","version":$version,"prefs":{
+                "thread_snapshot_capacity":{"t":"s","v":"100"},"hide_native":{"t":"b","v":true},
+                "purge_ad":{"t":"b","v":true},"transition_animation":{"t":"b","v":false}
+            }}"""
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                SettingsBackup.parseBackup(text)
+            }
+            val mixed = JSONObject(text)
+            mixed.getJSONObject("prefs").put("thread_snapshot", JSONObject().put("t", "b").put("v", true))
+            assertEquals(mapOf("thread_snapshot" to true), SettingsBackup.parseBackup(mixed.toString()).entries)
+        }
+        val exported = SettingsBackup.buildBackupJson(mapOf("thread_snapshot_capacity" to "100", "collect_snapshot" to false))
+        assertEquals(setOf("collect_snapshot"), JSONObject(exported).getJSONObject("prefs").keys().asSequence().toSet())
+    }
+
+    @Test
+    fun exportUsesTheSameUtf8ByteLimitAsImport() {
+        val overhead = SettingsBackup.buildBackupBytes(mapOf("content_filter" to "")).size
+        val available = SettingsBackup.MAX_BACKUP_BYTES - overhead
+        val text = "贴".repeat(available / 3) + "a".repeat(available % 3)
+        val bytes = SettingsBackup.buildBackupBytes(mapOf("content_filter" to text))
+        assertEquals(SettingsBackup.MAX_BACKUP_BYTES, bytes.size)
+        assertEquals(text, SettingsBackup.parseBackupBytes(bytes).entries["content_filter"])
+        try {
+            SettingsBackup.buildBackupBytes(mapOf("content_filter" to text + "a"))
+            fail("超出读取上限的备份不能导出")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("4 MiB"))
+        }
+    }
+
+    @Test
     fun roundTripsAllValueTypes() {
         val prefs: Map<String, Any> = mapOf(
             "auto_refresh" to true,
             "purge" to false,
             "frs_page_filter" to "关键词A/关键词B",
             "home_top_tab_hide_names" to setOf("直播", "关注"),
+            "custom_font_title_scale" to 120,
             "legacy_number" to 42L,
+            "legacy_float" to 1.25f,
         )
         val backup = SettingsBackup.parseBackup(SettingsBackup.buildBackupJson(prefs))
         assertEquals(true, backup.entries["auto_refresh"])
         assertEquals(false, backup.entries["purge"])
         assertEquals("关键词A/关键词B", backup.entries["frs_page_filter"])
         assertEquals(setOf("直播", "关注"), backup.entries["home_top_tab_hide_names"])
+        assertEquals(120, backup.entries["custom_font_title_scale"])
         assertEquals(42L, backup.entries["legacy_number"])
+        assertEquals(1.25f, backup.entries["legacy_float"])
     }
 
     @Test
@@ -65,7 +161,8 @@ class SettingsBackupTest {
             "not json at all",
             "{\"type\":\"other\"}",
             // 有标记但缺 prefs
-            "{\"type\":\"${SettingsBackup.MARKER}\"}",
+            "{\"type\":\"${SettingsBackup.MARKER}\",\"version\":${SettingsBackup.FORMAT_VERSION}}",
+            "{\"type\":\"${SettingsBackup.MARKER}\",\"version\":99,\"prefs\":{}}",
         )) {
             try {
                 SettingsBackup.parseBackup(text)
@@ -73,6 +170,87 @@ class SettingsBackupTest {
             } catch (expected: IllegalArgumentException) {
             }
         }
+    }
+
+    @Test
+    fun rejectsUnsupportedFormatVersion() {
+        val json = """
+            {
+              "type": "${SettingsBackup.MARKER}",
+              "version": ${SettingsBackup.FORMAT_VERSION + 1},
+              "prefs": {}
+            }
+        """.trimIndent()
+        try {
+            SettingsBackup.parseBackup(json)
+            fail("应拒绝不支持的格式版本")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("版本"))
+        }
+    }
+
+    @Test
+    fun rejectsNonIntegerOrOverflowingFormatVersion() {
+        for (version in listOf("2.5", "\"2\"", "4294967298", "-4294967295")) {
+            val json = """
+                {"type":"${SettingsBackup.MARKER}","version":$version,"prefs":{"purge":{"t":"b","v":true}}}
+            """.trimIndent()
+            try {
+                SettingsBackup.parseBackup(json)
+                fail("应拒绝非整数格式版本: $version")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message.orEmpty().contains("版本"))
+            }
+        }
+    }
+
+    @Test
+    fun skipsOutOfRangeFontScalesInBothFormats() {
+        for ((version, tag) in listOf(1 to "n", 2 to "i")) {
+            val backup = SettingsBackup.parseBackup("""
+                {"type":"${SettingsBackup.MARKER}","version":$version,"prefs":{
+                   "custom_font_first_scale":{"t":"$tag","v":50},
+                   "custom_font_title_scale":{"t":"$tag","v":200},
+                   "custom_font_reply_scale":{"t":"$tag","v":0},
+                   "custom_font_lzl_scale":{"t":"$tag","v":201}
+                }}
+            """.trimIndent())
+            assertEquals(mapOf("custom_font_first_scale" to 50, "custom_font_title_scale" to 200), backup.entries)
+        }
+    }
+
+    @Test
+    fun restoresIntegerPreferenceFromLegacyNumberEntry() {
+        val json = """
+            {
+              "type": "${SettingsBackup.MARKER}",
+              "version": 1,
+              "prefs": {
+                "custom_font_title_scale": {"t": "n", "v": 120},
+                "legacy_number": {"t": "n", "v": 120}
+              }
+            }
+        """.trimIndent()
+        val entries = SettingsBackup.parseBackup(json).entries
+        assertEquals(120, entries["custom_font_title_scale"])
+        assertEquals(120L, entries["legacy_number"])
+    }
+
+    @Test
+    fun readsNewNumericTypesFromCurrentFormat() {
+        val json = """
+            {
+              "type": "${SettingsBackup.MARKER}",
+              "version": ${SettingsBackup.FORMAT_VERSION},
+              "prefs": {
+                "custom_font_title_scale": {"t": "i", "v": 125},
+                "legacy_float": {"t": "f", "v": 1.25}
+              }
+            }
+        """.trimIndent()
+        val entries = SettingsBackup.parseBackup(json).entries
+        assertEquals(125, entries["custom_font_title_scale"])
+        assertEquals(1.25f, entries["legacy_float"])
     }
 
     @Test
@@ -88,6 +266,11 @@ class SettingsBackupTest {
                 "good_switch": {"t": "b", "v": true},
                 "no_tag": {"v": true},
                 "unknown_tag": {"t": "x", "v": 1},
+                "missing_boolean": {"t": "b"},
+                "invalid_set": {"t": "ss", "v": [1, "x"]},
+                "missing_float": {"t": "f"},
+                "custom_font_title_scale": {"t": "n", "v": 2147483648},
+                "custom_font_first_scale": {"t": "s", "v": "110"},
                 "no_array": {"t": "ss"}
               }
             }
@@ -97,6 +280,30 @@ class SettingsBackupTest {
         assertEquals(true, backup.entries["good_switch"])
         assertEquals("2026-11-29 00:00:00", backup.exportTime)
         assertEquals("test", backup.moduleVersion)
+    }
+
+    @Test
+    fun rejectsWrongTypesEvenWhenTagsAgreeWithValues() {
+        val prefs = mapOf(
+            "purge" to "false", "auto_refresh" to 1, "home_top_tab_hide_names" to "直播",
+            "user_filter" to true, "comment_toolbar_config" to 4L, "thread_snapshot" to "true",
+            "custom_font_size" to false, "user_filter_id_map" to "mapping"
+        )
+        val restored = SettingsBackup.parseBackup(SettingsBackup.buildBackupJson(prefs))
+        assertEquals(mapOf("custom_font_size" to false, "user_filter_id_map" to "mapping"), restored.entries)
+    }
+
+    @Test
+    fun rejectsNonemptyBackupsWithoutAnyUsableSettings() {
+        val backup = JSONObject(SettingsBackup.buildBackupJson(emptyMap<String, Any>()))
+        assertTrue(SettingsBackup.parseBackup(backup.toString()).entries.isEmpty())
+        backup.getJSONObject("prefs").put("broken", JSONObject().put("t", "unknown"))
+        try {
+            SettingsBackup.parseBackup(backup.toString())
+            fail("损坏的备份不能作为空设置覆盖本地偏好")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("设置"))
+        }
     }
 
     @Test

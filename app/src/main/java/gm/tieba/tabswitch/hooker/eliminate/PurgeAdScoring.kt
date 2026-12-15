@@ -14,8 +14,8 @@ import gm.tieba.tabswitch.util.Logger
 //      CardBawuScoreView, LayoutFactory 分发键 bawu_feedback_card 经 gm9 表
 //      → ao9 解析; 22.11~22.14 同键异类), 走 FeedListPipeline 按键过滤,
 //      合成卡(common_card/stagger_card)载荷内嵌时整帖移除(同 feed_banner 口径);
-//   2. 帖子内评论区模板卡: 键 comment_scoring(22.12 起, 22.15 xcd/wcd/
-//      PbCommentScoringView), 经 CommentTemplateAdapter.submitList(i9().d1())
+//   2. 帖子内评论区模板卡: comment_scoring 与 PbNpsCardParser 生成的
+//      pb_nps_card_<card_id> 是两条独立路径, 均经 CommentTemplateAdapter.submitList
 //      灌入楼层列表。CommentTemplateAdapter 是 FeedTemplateAdapter 的兄弟类
 //      (均 extends TemplateAdapter 但互不为子类, Fs9Api.isOuterFeedAdapter
 //      判不出它), FeedListPipeline 的 L/P/R 入口收不到该列表——独立挂
@@ -27,9 +27,7 @@ import gm.tieba.tabswitch.util.Logger
 //      (PB 列表 und / 评论区 PbCommentScoringView / 图片查看器评分条 StarBottomView,
 //      ImageViewerStarBottomController.b 在 scoringData 非空时展示"给图片评分"输入条),
 //      全局 GONE 会误伤图片查看器评分条, 故视图级兜底只落评论区专用的
-//      PbCommentScoringView; PB 老栈打分卡由通道1/2 的列表过滤覆盖
-//      (und 的数据点 TYPE_PB_SCORING_COMPONENT 条目来自同一批打分调研数据,
-//      服务端对该帖下发 comment_scoring 键时才渲染)。
+//      PbCommentScoringView; 动态 pb_nps_card_<id> 键由列表过滤直接识别。
 //
 // 各通道逐点隔离, 单通道失效只降级该通道; 键/类名均为宿主未混淆字面量,
 // 漂移风险仅在宿主结构性重写打分卡时出现(届时需重新反编译核对)。
@@ -44,15 +42,19 @@ internal object PurgeAdScoring {
     // 合成卡载荷内的内层卡是否含打分卡(骨架见 Fs9Api.filterByCardKeys,
     // 键扫描收编为 Fs9Api.payloadHasKey 共享实现)
     private fun payloadHasScoringCard(payload: Any): Boolean =
-        Fs9Api.payloadHasKey(payload, PurgeAdKeys.SCORING_TEMPLATE_KEYS)
+        Fs9Api.payloadHasKey(payload, PurgeAdKeys.SCORING_TEMPLATE_KEYS) ||
+            Fs9Api.payloadHasCardKey(payload, PurgeAdKeys::isDynamicNpsCardKey)
 
     // 列表入口处过滤打分模板卡; 独立卡移除条目, 合成卡内嵌移除整帖。
     // 骨架共享于 Fs9Api.filterByCardKeys(原手写主循环已收编); 合成卡键取
     // Fs9Api.COMPOSITE_CARD_KEYS 单点(原 SCORING_COMPOSITE_KEYS 字面量已并入)
     private fun filterScoringFeedList(list: List<*>?): List<*>? =
-        Fs9Api.filterByCardKeys(list, PurgeAdKeys.SCORING_TEMPLATE_KEYS) { payload ->
-            payloadHasScoringCard(payload)
-        }
+        Fs9Api.filterByCardKeys(
+            list,
+            PurgeAdKeys.SCORING_TEMPLATE_KEYS,
+            payloadPredicate = ::payloadHasScoringCard,
+            dropKeyPredicate = PurgeAdKeys::isDynamicNpsCardKey,
+        )
 
     // ---------- 通道2: 帖子内评论区模板卡(CommentTemplateAdapter) ----------
 

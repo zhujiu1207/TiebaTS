@@ -3,7 +3,6 @@ package gm.tieba.tabswitch.hooker.add
 import android.content.Context
 import android.content.ContextWrapper
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.Preferences.getString
 import gm.tieba.tabswitch.hooker.IHooker
@@ -29,10 +28,11 @@ class SubPbLatestSort : XposedContext(), IHooker {
 
     override fun hook() {
         val jsScript = getAssetFileContent("SubPbLatestSort.js") ?: return
-        // 在 onPageFinished 注入: onPageStarted 时新文档尚未提交,
-        // evaluateJavascript 会落在旧文档上随导航丢失, 导致按钮不出现
+        // 钩 TbWebView 的实际回调代理而非 WebViewClient 基类: 宿主代理会转发
+        // 到业务 WebViewClient, 后者覆写 onPageFinished 时未必调用 super。
+        // 在代理回调完成后注入, 避免只钩基类而漏掉覆写实现。
         hookAfterMethod(
-            WebViewClient::class.java,
+            "com.baidu.tieba.browser.TbWebView\$a",
             "onPageFinished", WebView::class.java, String::class.java
         ) { param ->
             val webView = param.args[0] as? WebView ?: return@hookAfterMethod

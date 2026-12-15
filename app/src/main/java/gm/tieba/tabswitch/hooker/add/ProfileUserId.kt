@@ -27,6 +27,7 @@ import gm.tieba.tabswitch.widget.TbToast
 import gm.tieba.tabswitch.widget.TbToast.Companion.showTbToast
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 // 主页"获取ID"按钮: 在个人主页屏幕右缘居中注入一个蓝色悬浮按钮, 点击弹窗展示
@@ -152,6 +153,7 @@ class ProfileUserId : XposedContext(), IHooker {
     private val sProbedActivities = WeakHashMap<Activity, MutableSet<String>>()
 
     private fun scheduleDomProbe(activity: Activity, url: String, tbWebView: Any?, innerGetter: Method) {
+        if (tbWebView == null) return
         val alreadyProbed = synchronized(sProbedActivities) {
             val urls = sProbedActivities[activity]
             if (urls == null) {
@@ -162,7 +164,6 @@ class ProfileUserId : XposedContext(), IHooker {
             }
         }
         if (alreadyProbed) return
-        if (tbWebView == null) return
         // WebView 加载是异步的, 分几次延迟探测。WebView 引用必须在每轮回调内现取:
         // 此前在循环体外一次性解析, 首轮为 null(内核尚未挂载)即 return,
         // 其余延迟轮次全部丢失, 慢网下整轮探测失效。
@@ -290,13 +291,13 @@ class ProfileUserId : XposedContext(), IHooker {
         runCatching {
             val content = activity.findViewById<View>(android.R.id.content) as? FrameLayout
                 ?: return
-            sButtons.remove(activity)?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            sButtons.remove(activity)?.get()?.let { (it.parent as? ViewGroup)?.removeView(it) }
             val button = buildPillButton(activity, H5UserInfo(id, name))
             button.setOnClickListener { v ->
                 (v.tag as? H5UserInfo)?.let { showH5IdDialog(it) }
             }
             content.addView(button)
-            sButtons[activity] = button
+            sButtons[activity] = WeakReference(button)
         }.onFailure { Logger.log("ProfileUserId: H5 按钮注入失败 $it") }
     }
 
@@ -397,12 +398,12 @@ class ProfileUserId : XposedContext(), IHooker {
 
     // 按钮按 Activity 记忆: 个人主页是独立 Activity, 一页一按钮;
     // WeakHashMap 随页面销毁自动清理
-    private val sButtons = WeakHashMap<Activity, TextView>()
+    private val sButtons = WeakHashMap<Activity, WeakReference<TextView>>()
 
     // 蓝色小药丸, 屏幕右缘垂直居中悬浮(内容视图层叠在最上)
     private fun attachButton(activity: Activity, userData: Any) {
         runCatching {
-            sButtons[activity]?.let { existing ->
+            sButtons[activity]?.get()?.let { existing ->
                 // 页面内切换用户(极少, 同 Activity 复用): 更新按钮携带的数据
                 existing.tag = userData
                 return
@@ -416,12 +417,12 @@ class ProfileUserId : XposedContext(), IHooker {
                 (v.tag ?: return@setOnClickListener).let { showIdDialog(it) }
             }
             content.addView(button)
-            sButtons[activity] = button
+            sButtons[activity] = WeakReference(button)
         }.onFailure { Logger.log("ProfileUserId: 按钮注入失败 $it") }
     }
 
     private fun removeButton(activity: Activity) {
-        sButtons.remove(activity)?.let { stale ->
+        sButtons.remove(activity)?.get()?.let { stale ->
             runCatching { (stale.parent as? ViewGroup)?.removeView(stale) }
         }
     }

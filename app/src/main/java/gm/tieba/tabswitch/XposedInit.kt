@@ -14,8 +14,8 @@ import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
 import gm.tieba.tabswitch.Constants.strings
+import gm.tieba.tabswitch.XposedContext.Companion.isNpatchTranslatedRuntime
 import gm.tieba.tabswitch.dao.AcRules
-import gm.tieba.tabswitch.dao.AcRules.countAll
 import gm.tieba.tabswitch.dao.Adp.initializeAdp
 import gm.tieba.tabswitch.dao.Preferences
 import gm.tieba.tabswitch.dao.Preferences.getAll
@@ -85,6 +85,7 @@ import gm.tieba.tabswitch.hooker.eliminate.PurgeMy
 import gm.tieba.tabswitch.hooker.eliminate.PurgeVideo
 import gm.tieba.tabswitch.hooker.eliminate.HidePbInteractBar
 import gm.tieba.tabswitch.hooker.eliminate.PurgeShareChatroom
+import gm.tieba.tabswitch.hooker.eliminate.PurgeSimilarThread
 import gm.tieba.tabswitch.hooker.eliminate.RedTip
 import gm.tieba.tabswitch.hooker.eliminate.RemoveUpdate
 import gm.tieba.tabswitch.hooker.eliminate.UserFilter
@@ -92,11 +93,9 @@ import gm.tieba.tabswitch.hooker.extra.AutoRefresh
 import gm.tieba.tabswitch.hooker.extra.ForbidGesture
 import gm.tieba.tabswitch.hooker.extra.FreezeHotUpdate
 import gm.tieba.tabswitch.hooker.extra.LowSpecMode
-import gm.tieba.tabswitch.hooker.extra.StackTrace
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
 import gm.tieba.tabswitch.util.getDialogTheme
 import gm.tieba.tabswitch.util.Logger
-import gm.tieba.tabswitch.util.NativeCrashGuard
 import gm.tieba.tabswitch.widget.TbToast
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -121,15 +120,15 @@ class XposedInit : XposedContext() {
         // (过滤类幂等但 AutoSign/Deobf 重定向等会双重生效, 且浪费启动耗时)
         private val sInited = AtomicBoolean(false)
 
-        // 崩溃守护定时器每进程只装一次: 初始化失败重试会重跑整个初始化流程,
-        // scheduleCrashGuardCheck 不幂等(每次调用都新建 Handler+Runnable 链),
-        // 持续失败场景会堆积多组 30s 周期任务
-        private val sCrashGuardScheduled = AtomicBoolean(false)
-
         // "规则异常"对话框钩点每进程只注册一次: 初始化在对话框注册之后失败重试时,
         // 重复注册会让 MainTabActivity.onCreate 叠加弹出多个相同对话框。注册失败
         // (类漂移)也不重试——失败即对话框缺失, 重试大概率同样失败, 与防堆积权衡
         private val sRulesDialogRegistered = AtomicBoolean(false)
+
+        // 框架名(onModuleLoaded 最早缓存): XposedContext 的 npatch 系框架判定数据源。
+        // 可空——ModuleEntry 未跑到的进程(理论不存在)按未知框架处理, 不禁载
+        @Volatile
+        var sFrameworkName: String? = null
     }
 
     private var mAppComponentFactory: AppComponentFactory? = null
@@ -171,7 +170,6 @@ class XposedInit : XposedContext() {
     }
 
     // 安装崩溃日志处理器; 若当前 handler 已是本模块的则跳过, 避免重复包裹。
-    // 返回是否实际执行了包裹(供守护校验退避判断)
     private fun installCrashLogger(): Boolean {
         val current = Thread.getDefaultUncaughtExceptionHandler()
         if (current is CrashLogHandler) return false
@@ -179,36 +177,22 @@ class XposedInit : XposedContext() {
         return true
     }
 
-    // 宿主 SDK(如崩溃上报组件)可能在模块安装之后才设置自己的 handler, 顶掉模块的包裹层,
-    // 导致闪退记录静默失效。主线程定时校验: 一旦被顶掉就重新包裹当前 handler(保留宿主行为);
-    // 连续无异常校验后逐步拉长间隔(30s→最大 10min), 降低常驻唤醒
-    private fun scheduleCrashGuardCheck() {
-        // compareAndSet 幂等守卫: 已调度过直接返回, 防失败重试路径重复堆积定时任务
-        if (!sCrashGuardScheduled.compareAndSet(false, true)) return
-        val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        var okStreak = 0
-        var delay = 30_000L
-        val check = object : Runnable {
-            override fun run() {
-                try {
-                    val wrapped = installCrashLogger()
-                    okStreak = if (wrapped) 0 else (okStreak + 1).coerceAtMost(600)
-                    if (okStreak > 0 && okStreak % 10 == 0 && delay < 600_000L) {
-                        delay = (delay * 2).coerceAtMost(600_000L)
-                    }
-                } catch (ignored: Throwable) {
-                }
-                handler.postDelayed(this, delay)
-            }
-        }
-        handler.postDelayed(check, delay)
-    }
-
     // hook Runtime 的两个加载入口覆盖 System.loadLibrary/load 两条路径。
     // hookAllMethods 而非 findAndHookMethod: loadLibrary0 的签名随 API 演进
     // (参数增减/重载), 按名匹配全部重载最稳; 单个 hook 失败只损失屏蔽能力,
     // 不中断模块初始化
     private fun blockMsaSecurityLibrary() {
+        // npatch 系框架 + 翻译运行时(MuMu 实证)禁止本钩点: hook Runtime.loadLibrary0
+        // 后, npatch 的 hook 跳板以反射(Method.invoke)回调原方法, System.load 的
+        // caller class 解析随之落到跳板侧, 库加载进入坏 namespace → houdini 翻译块
+        // 跳进 arm64 linker 的 r-- 页 SIGSEGV(2026-12-11 tombstone: elastic_AppRunt
+        // 线程 libnpatch.so→Method.invoke→loadLibrary0→loadLibraryExt 崩)。不 hook
+        // 时宿主直调 loadLibrary0 与模块禁用时完全同链, 实测正常——MSA 库与 npatch
+        // 的 SigBypass 在该环境共存无冲突, 放弃屏蔽是安全降级
+        if (isNpatchTranslatedRuntime()) {
+            logBoth("blockMsaSecurityLibrary: npatch translated runtime, MSA block disabled (hook would SIGSEGV)")
+            return
+        }
         for (methodName in listOf("loadLibrary0", "load0")) {
             try {
                 XposedBridge.hookAllMethods(
@@ -241,15 +225,30 @@ class XposedInit : XposedContext() {
      * 实时读(与快照同库, 语义一致)。
      */
     private fun applyPreferenceMigrations(allPrefs: Map<String, *>) {
+        migrateFontScales(allPrefs, Preferences::putInt)
+        // 帖子浏览缓存改为收藏快照后沿用新键; 老键仅迁移一次并清理，
+        // 新键若已存在则以用户当前设置为准，避免覆盖新版本设置。
+        if (migrateBooleanPreference(
+                allPrefs,
+                "thread_snapshot",
+                "collect_snapshot",
+                ::putBoolean,
+                ::remove
+            )
+        ) {
+            Logger.log("migrated thread_snapshot -> collect_snapshot")
+        }
+
         // 迁移: 4.4.1 将"精简首页顶栏"拆分为隐藏游戏手柄/隐藏侧边栏,
         // 旧开关开启时把两个新开关置开, 仅迁移一次后移除旧键
-        if (getBoolean("home_top_bar") &&
-            !allPrefs.containsKey("hide_sidebar") &&
-            !allPrefs.containsKey("hide_gamepad")
+        if (migrateEnabledBooleanToSplitPreferences(
+                allPrefs,
+                "home_top_bar",
+                listOf("hide_sidebar", "hide_gamepad"),
+                ::putBoolean,
+                ::remove
+            )
         ) {
-            putBoolean("hide_sidebar", true)
-            putBoolean("hide_gamepad", true)
-            remove("home_top_bar")
             Logger.log("migrated home_top_bar -> hide_sidebar + hide_gamepad")
         }
 
@@ -257,46 +256,30 @@ class XposedInit : XposedContext() {
         // "隐藏顶部Tab"(home_top_tab_hide), tab 名称随热更新变化改为设置弹窗
         // 实时勾选; 旧开关任一存在时按固定映射迁移名称集合, 仅迁移一次后移除旧键
         val topTabOldKeys = listOf("hide_live", "hide_material", "hide_follow", "hide_delta", "hide_s16")
-        if (topTabOldKeys.any { allPrefs.containsKey(it) }) {
-            val topTabHideNames = LinkedHashSet<String>()
-            if (getBoolean("hide_live")) topTabHideNames.add("直播")
-            if (getBoolean("hide_material")) topTabHideNames.add("有料")
-            if (getBoolean("hide_follow")) topTabHideNames.add("关注")
-            if (getBoolean("hide_delta")) topTabHideNames.add("三角洲")
-            if (getBoolean("hide_s16")) topTabHideNames.add("S16")
-            if (topTabHideNames.isNotEmpty()) {
-                putBoolean("home_top_tab_hide", true)
-                putStringSet("home_top_tab_hide_names", topTabHideNames)
-            }
-            topTabOldKeys.forEach { remove(it) }
-            Logger.log("migrated hide_live/material/follow/delta/s16 -> home_top_tab_hide: $topTabHideNames")
+        val topTabOldNames = mapOf(
+            "hide_live" to "直播",
+            "hide_material" to "有料",
+            "hide_follow" to "关注",
+            "hide_delta" to "三角洲",
+            "hide_s16" to "S16"
+        )
+        if (migrateEnabledKeysToStringSet(
+                allPrefs,
+                topTabOldKeys,
+                "home_top_tab_hide",
+                "home_top_tab_hide_names",
+                topTabOldNames,
+                ::putBoolean,
+                ::putStringSet,
+                ::remove
+            )
+        ) {
+            Logger.log("migrated hide_live/material/follow/delta/s16 -> home_top_tab_hide")
         }
 
-        // 迁移: 清理历史版本遗留的 auto_deobf_<versionCode> 自愈记录键。
-        // 现行代码不读不写该键(旧版"本版本已自动补扫"标记), 纯孤儿数据;
-        // 残留会被 logSessionStart 误列入"已开启功能", 一次清空即根除
-        val staleDeobfKeys = allPrefs.keys.filter { it.startsWith("auto_deobf_") }
-        if (staleDeobfKeys.isNotEmpty()) {
-            staleDeobfKeys.forEach { remove(it) }
-            Logger.log("migrated 清理遗留 auto_deobf_* 键: $staleDeobfKeys")
-        }
-
-        // 迁移: "隐藏模块"(hide, Java 层 getStackTrace 特征帧过滤)功能已移除,
-        // 清理残留开关。残留键无对应 hooker 不会注册, 但会虚增启动日志的
-        // "成功=N"计数(activeHookerKeys 按 preferences 全集统计)
-        if (allPrefs.containsKey("hide")) {
-            remove("hide")
-            Logger.log("migrated 清理已移除的 hide(隐藏模块)键")
-        }
-
-        // 迁移: "过场动画"(transition_animation)hooker 已移除(2026-11-21 审查:
-        // 22.11 设置页重写起 UI 即无此开关, 键全项目无写入点, hooker 对新装用户
-        // 不可达; 老用户残留键使其以"幽灵态"激活且无 UI 可关闭)。清键 + 摘除登记。
-        // 该 hooker 的效果本就是把宿主自己的过场常量原样回放(等效宿主默认行为),
-        // 摘除后幽灵用户仅回到宿主原生过场, 无可感知行为差
-        if (allPrefs.containsKey("transition_animation")) {
-            remove("transition_animation")
-            Logger.log("migrated 清理已移除的 transition_animation(过场动画)键")
+        val obsoleteKeys = removeObsoletePreferences(allPrefs, ::remove)
+        if (obsoleteKeys.isNotEmpty()) {
+            Logger.log("migrated 清理已废弃的设置和内部键: $obsoleteKeys")
         }
     }
 
@@ -398,8 +381,11 @@ class XposedInit : XposedContext() {
             // 日志开关缓存失效监听: 必须在 init 后登记, 热路径 isEnabled 才能走缓存
             Logger.registerPrefsListener()
             AcRules.init(getContext())
-            // 帖子浏览缓存库: 与规则库同款惰性初始化, 失败静默降级(读写点按 isReady 守卫)
+            // 帖子收藏快照库: 与规则库同款惰性初始化, 失败静默降级(读写点按 isReady 守卫)
             ThreadSnapshotStore.init(getContext())
+            // 一次性迁移上一代"帖子浏览缓存"库: 保留用户已有数据并合并到收藏快照库;
+            // 事务成功后删除旧库
+            ThreadSnapshotStore.migrateFromLegacy(getContext())
             // Room 首次查询会在调用线程打开库文件并做 schema 校验: 启动路径的
             // findMissing 必须同步等结果, 把"打开连接"部分先在后台线程预热。
             // 预热与 findMissing 是并发启动的, 主线程若先到仍会同步承担打开开销,
@@ -417,17 +403,8 @@ class XposedInit : XposedContext() {
             }
             DeobfuscationHelper.sCurrentTbVersion = getTbVersion(getContext())
             Logger.log("TB version=${DeobfuscationHelper.sCurrentTbVersion}")
-            // 注册全局未捕获异常处理器: 闪退时先把崩溃堆栈写入模块日志, 再交给原处理器;
-            // 并定时校验处理器未被宿主 SDK 顶掉
+            // 注册全局未捕获异常处理器: 闪退时先把崩溃堆栈写入模块日志, 再交给原处理器
             installCrashLogger()
-            scheduleCrashGuardCheck()
-            // 安装原生信号处理器: Java 的 UncaughtExceptionHandler 看不到 native 崩溃,
-            // 而本模块在 API 37 上的随机闪退正是 native 层的。必须在初始化早期装上,
-            // 才能覆盖后续全部可疑路径。
-            // 挪到 logSessionStart 之前: logEnvironment 的"原生日志:"才能打出真实
-            // 路径(首次 install 已执行), 而不是恒为 unavailable
-            NativeCrashGuard.install(getContext())
-            NativeCrashGuard.mark("session-start", "tb=${DeobfuscationHelper.sCurrentTbVersion}")
             // 偏好迁移: 旧版本遗留键/合并开关向现行结构收敛, 详见方法内逐段注释。
             // 必须先于 logSessionStart(2026-12-07 修正): 会话头按 getAll() 快照过滤
             // "已开启功能", 迁移在后会把即将被清理的旧键(transition_animation/hide/
@@ -487,10 +464,10 @@ class XposedInit : XposedContext() {
                 ::FreezeHotUpdate,
                 ::FrsTab,
                 ::MsgCenterTab,
-                ::StackTrace,
                 ::RemoveUpdate,
                 ::FoldTopCardView,
                 ::PurgeShareChatroom,
+                ::PurgeSimilarThread,
                 ::HidePbInteractBar,
                 ::NotificationDetect,
                 ::OneKeyLottery,
@@ -612,10 +589,16 @@ class XposedInit : XposedContext() {
             // 自然降级, 且补扫判据在下次启动仍会重试, 不会永久跳过自愈
             val ruleQueryDone = java.util.concurrent.CountDownLatch(1)
             val missingRef = arrayOfNulls<List<String>>(1)
+            var ruleCountMismatch = false
             thread(name = "TiebaTS-RuleQuery", isDaemon = true) {
                 try {
                     runCatching { roomWarmupDone.await(5, java.util.concurrent.TimeUnit.SECONDS) }
                     missingRef[0] = AcRules.findMissing(matchersList.map { it.toString() })
+                    if (!missingRef[0].isNullOrEmpty()) {
+                        ruleCountMismatch = !DeobfuscationHelper.ruleCountMatches(
+                            DeobfuscationHelper.getRuleCount(), AcRules.countAll()
+                        )
+                    }
                 } catch (ignored: Throwable) {
                 } finally {
                     ruleQueryDone.countDown()
@@ -656,23 +639,19 @@ class XposedInit : XposedContext() {
                 // 与当前版本不一致即允许补扫, 反混淆完成或本版本完成完整加载后落盘
                 // 版本号, 天然防循环(补扫后规则仍缺失则版本号已一致, 回落对话框);
                 // 瞬时扫描失败(未落盘)时下次启动自动重试, 直至熔断。
-                // 后台进程不进此分支: 补扫期间它们可能读到 dropAllRules 后的空库,
-                // 且并发 putSignature(0) 会覆盖主进程扫描收尾写入的正确签名;
-                // 直接落到下方正常加载, 按部分规则运行(hooker 逐规则隔离, 缺失静默降级)
-                if (getDeobfsModuleId() != currentModuleId() &&
+                if ((ruleCountMismatch || getDeobfsModuleId() != currentModuleId()) &&
                     !DeobfuscationHooker.isBreakerTripped(getContext())
                 ) {
-                    putSignature(0)
                     Logger.log("规则缺失(${lostList.size}条), 自动触发反混淆补扫: $lostList")
                     // 延迟触发补扫: 与版本变化路径一致, 等首页稳定后由
                     // DeobfuscationHooker 弹进度对话框执行
                     // 无论 hook() 成败都必须置位 sInited, 理由同版本变化路径
-                    runCatching { DeobfuscationHooker(matchersList).hook() }
+                    deobfsHookArmed = runCatching { DeobfuscationHooker(matchersList).hook() }
                         .onFailure {
                             // 同版本变化路径: 自愈入口失败必须留痕
                             XposedBridge.log("DeobfuscationHooker rescan hook failed: $it")
                             Logger.log("规则缺失补扫触发反混淆失败: ${it.javaClass.name}: ${it.message}")
-                        }
+                        }.isSuccess
                     sInited.set(true)
                     // 不 return: 与版本变化路径同口径——补扫触发后继续正常加载,
                     // 反混淆确定性失败的环境(如 32 位宿主无匹配位宽 so, 该兼容已移除)
@@ -685,7 +664,7 @@ class XposedInit : XposedContext() {
                 // compareAndSet 守卫: 初始化在对话框注册之后失败重试时重复注册会让
                 // MainTabActivity.onCreate 叠加弹多个相同对话框; 注册失败不重试,
                 // 失败即钩点漂移, 重试大概率同样失败
-                if (sRulesDialogRegistered.compareAndSet(false, true)) hookSafely("XposedInit", "rules-incomplete-dialog") {
+                if (!deobfsHookArmed && sRulesDialogRegistered.compareAndSet(false, true)) hookSafely("XposedInit", "rules-incomplete-dialog") {
                     hookBeforeMethod(
                         MAIN_TAB_ACTIVITY,
                         "onCreate", Bundle::class.java
@@ -787,30 +766,13 @@ class XposedInit : XposedContext() {
 
             initializeAdp()
             Logger.log("initializeAdp done")
-            if (getBoolean("hide_native")) {
-                try {
-                    // 统一走 XposedContext.load() 的模块路径加载("$sPath!/lib/$abi/libhide.so"):
-                    // System.loadLibrary 依赖调用类的 classloader 解析库路径, LSPatch 嵌入等
-                    // 环境下可能解析不到模块 so → hide 功能静默失效
-                    load("hide")
-                    // libhide 就位后补装崩溃捕获: 首次 install 在 Application hook 早期,
-                    // LSPatch 等无 native_init 机制的环境下此时 libhide 尚未加载, 首次
-                    // 必然 skipped; LSPosed 下首次已成功, 这里按幂等守卫直接返回
-                    NativeCrashGuard.install(getContext())
-                } catch (e: UnsatisfiedLinkError) {
-                    logBoth(e)
-                }
-            }
 
             // 清空上一轮注册的失败记录: 初始化中途失败时 sInited 保持 false, 下一个
             // Application 实例会重跑整个注册流程, 不清空则旧失败条目残留, "成功=N
             // 失败=M"把已修复的 hooker 重复计入失败。注册循环在主线程单次执行,
             // 无并发清理风险
             exceptions.clear()
-            val activeHookerKeys = getAll().entries
-                .filter { it.value != false }
-                .map { it.key }
-                .toMutableSet()
+            val activeHookerKeys = activePreferenceHookerKeys(getAll()).toMutableSet()
                 .apply {
                     add("ts_pref")
                     add("fragment_tab")
@@ -824,6 +786,9 @@ class XposedInit : XposedContext() {
                     add("frs_page_filter")
                     add("content_filter")
                     add("user_filter")
+                    // 收藏快照需要在功能关闭时仍监听取消收藏, 以清理已保存条目;
+                    // capture/replay 回调内部按 collect_snapshot 开关门控
+                    add("collect_snapshot")
                     // 顶部Tab数据层hooker: 隐藏/注入关注Tab与"隐藏顶部Tab"合并开关共用,
                     // 始终激活(弹窗快照也依赖 i() 钩子), 行为由合并开关控制
                     add("home_top_tab")
@@ -854,33 +819,28 @@ class XposedInit : XposedContext() {
                     }
                 }
 
+            var attemptedHookerCount = 0
             hookers.forEach { hooker ->
                 try {
                     if (activeHookerKeys.contains(hooker.key())) {
-                        // 打点: 每个 hooker 的注册区间。若进程在某个 hooker 内崩溃,
-                        // 原生日志里最后一条 mark 就是它——这是把"随机 native 崩溃"
-                        // 收敛到具体功能点的唯一手段
-                        NativeCrashGuard.mark("hooker-enter", hooker.key())
+                        attemptedHookerCount++
                         val startedAt = android.os.SystemClock.elapsedRealtime()
                         hooker.hook()
                         val cost = android.os.SystemClock.elapsedRealtime() - startedAt
                         Logger.logHookAudit(hooker.key(), true, "耗时 ${cost}ms")
-                        NativeCrashGuard.mark("hooker-done", "${hooker.key()} ${cost}ms")
                     }
                 } catch (tr: Throwable) {
                     Logger.logHookAudit(hooker.key(), false, tr.toString())
                     Logger.log(tr)
                     XposedBridge.log(tr)
                     exceptions[hooker.key()] = tr
-                    NativeCrashGuard.mark("hooker-failed", "${hooker.key()} $tr")
                 }
             }
-            Logger.log("all hookers done, 成功=${activeHookerKeys.size - exceptions.size} 失败=${exceptions.size}")
+            val successfulHookerCount = attemptedHookerCount - exceptions.size
+            Logger.log("all hookers done, 成功=$successfulHookerCount 失败=${exceptions.size}")
             if (exceptions.isNotEmpty()) {
                 Logger.log("失败明细: ${exceptions.entries.joinToString { "${it.key} -> ${it.value}" }}")
             }
-            // 注册完成: 之后的崩溃发生在"使用中"而非"启动期", 日志里靠这一条区分
-            NativeCrashGuard.mark("hookers-ready", "成功=${activeHookerKeys.size - exceptions.size}")
             // 主线程卡顿看门狗: 卡顿自动采样堆栈写入模块日志(日志开关关闭时只算不写)
             try {
                 gm.tieba.tabswitch.util.JankMonitor.start()

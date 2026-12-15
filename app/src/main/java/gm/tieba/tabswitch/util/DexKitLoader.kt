@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import gm.tieba.tabswitch.BuildConfig
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.XposedContext.Companion.isNpatchTranslatedRuntime
 import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.logBoth
 import java.io.File
@@ -60,6 +61,15 @@ object DexKitLoader : XposedContext() {
             if (sState == STATE_FAILED) {
                 throw IllegalStateException("libdexkit.so 不可用(已缓存失败)", sFailure)
             }
+            if (isNpatchTranslatedRuntime()) {
+                val failure = IllegalStateException(
+                    "libdexkit.so disabled: npatch translated runtime cannot load arm64 libs safely"
+                )
+                sFailure = failure
+                sState = STATE_FAILED
+                logBoth(failure)
+                throw failure
+            }
             val errors = mutableListOf<Throwable>()
             if (tryLoadFromModuleApk(errors)
                 || tryLoadFromNativeLibraryDir(context, errors)
@@ -88,6 +98,10 @@ object DexKitLoader : XposedContext() {
     fun preloadForTranslatedRuntime() {
         val abis = Build.SUPPORTED_ABIS
         if (abis.firstOrNull() != "x86_64" || "arm64-v8a" !in abis) return
+        // npatch 系框架(MuMu 实证): 模块命名空间的 arm64 库加载必 SIGSEGV 且不可
+        // 捕获, 预载就是第一个崩点——直接跳过, 反混淆走扫描期的 ensureLoaded 失败
+        // 熔断链(该链最终同样落 isNpatchTranslatedRuntime 的禁载分支, 双保险)
+        if (isNpatchTranslatedRuntime()) return
         if (sState != STATE_UNTRIED) return
         synchronized(this) {
             if (sState != STATE_UNTRIED) return
@@ -101,7 +115,7 @@ object DexKitLoader : XposedContext() {
         }
     }
 
-    /** 路径 1: 模块 APK 直载, 与 hide/check 共用 XposedContext.load() 的实现。 */
+    /** 路径 1: 模块 APK 直载, 复用 XposedContext.load() 的实现。 */
     private fun tryLoadFromModuleApk(errors: MutableList<Throwable>): Boolean = try {
         load("dexkit")
         true

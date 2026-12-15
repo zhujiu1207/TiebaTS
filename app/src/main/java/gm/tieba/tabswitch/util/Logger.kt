@@ -114,70 +114,6 @@ object Logger {
         null
     }
 
-    // 原生崩溃日志的导出文件: 与 TiebaTS.txt 同目录同授权(log_dir 的持久化
-    // SAF 写权限对整棵树生效, 原生日志无需单独选目录)。
-    // 不复用"运行日志"的日志文档: 原生日志是独立证据源, 混写会互相污染轮转
-    private const val NATIVE_EXPORT_NAME = "TiebaTS-native.txt"
-
-    /**
-     * 把原生日志尾部导出为"运行日志"目录下的 TiebaTS-native.txt(整文档覆写)。
-     *
-     * 返回值: 成功返回展示用目录路径; 未配置日志目录返回 null 由调用方提示;
-     * 写失败抛异常由调用方留痕。
-     *
-     * 覆写而非追加: 该文档是"导出时刻的原生日志快照", 每次导出取最新尾部,
-     * 用户把它发回来即可, 不承担累积职责。
-     */
-    fun exportNativeLogToLogDir(context: Context): String? {
-        val treeUri = getLogTreeUri()
-            ?: throw IllegalStateException("未配置日志目录, 请先开启运行日志")
-        val tail = NativeCrashGuard.readTail()
-            ?: throw IllegalStateException(
-                // 区分提示: "捕获未安装"给出可行动指引(LSPatch 下 hide_native 关闭时
-                // 文件永远不存在, 实机排查结论 2026-11-13); 已安装则文件必然非空
-                // (install 成功即落盘 mark), 读不到只剩"记录被清除数据删除"一种解释
-                NativeCrashGuard.unavailableReason()
-                    ?: "暂无原生日志(未发生原生崩溃, 或记录已被宿主清除数据删除)"
-            )
-        val resolver = context.contentResolver
-        // 沿用已有导出文档; 缺失时在日志目录下新建(与日志文件同一棵树)
-        val existing = findDirDocument(resolver, treeUri, NATIVE_EXPORT_NAME)
-        val target = existing ?: run {
-            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri, DocumentsContract.getTreeDocumentId(treeUri)
-            )
-            DocumentsContract.createDocument(
-                resolver, rootDocUri, "text/plain", NATIVE_EXPORT_NAME
-            ) ?: throw IOException("createDocument failed")
-        }
-        rewriteDocument(resolver, target, tail)
-        return displayPath(treeUri)
-    }
-
-    // 在目录树中按显示名查找一级子文档(供同名导出文档复用, 避免每次导出
-    // 都新建出 TiebaTS (1).txt)。按 documentId 构建子文档 uri——COLUMN_URI
-    // 列在部分提供器上不返回, documentId 是 SAF 的稳定契约
-    private fun findDirDocument(resolver: ContentResolver, treeUri: Uri, name: String): Uri? = try {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            treeUri, DocumentsContract.getTreeDocumentId(treeUri)
-        )
-        resolver.query(
-            childrenUri,
-            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-            null, null, null
-        )?.use { cursor ->
-            while (cursor.moveToNext()) {
-                if (cursor.getString(1) == name) {
-                    val docId = cursor.getString(0) ?: continue
-                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                }
-            }
-            null
-        }
-    } catch (ignored: Throwable) {
-        null
-    }
-
     // 用户在文件管理器选定文件夹后调用: 持久化授权并创建日志文件,
     // 成功返回用于展示的文件夹路径, 失败返回 null
     fun setLogDir(context: Context, treeUri: Uri): String? {
@@ -253,7 +189,7 @@ object Logger {
 
     // 同步落盘: 崩溃日志等进程即将死亡的路径使用, 异步队列来不及写会丢。
     // 崩溃路径豁免"运行日志"开关: 用户最需要崩溃现场的时刻往往恰是没开日志时,
-    // 开关关闭也应落盘(与 native 侧 NativeCrashGuard 不受开关控制的行为对齐);
+    // 开关关闭也应落盘;
     // 未配置日志目录时 appendLine 自然无处可写, 不产生额外副作用
     fun logSync(message: String) {
         Log.e(TAG, message)
@@ -331,17 +267,10 @@ object Logger {
         )
         logEnvironment()
         try {
-            // 只列功能开关, 剔除配置类 SP 键(日志目录/文件 uri、顶部Tab隐藏名单等
-            // String/StringSet 直写键): 此前整表过滤后混入配置键, 读日志时无法
-            // 与真实功能开关区分。黑名单与 hooker 激活集合保持弱同步——新增
-            // 非 boolean 配置键时应在此登记。
-            // auto_deobf_<versionCode> 是历史版本遗留的自愈记录键(现行代码不读
-            // 不写, XposedInit 的迁移会一次性清空), 按前缀剔除防同类键再混入
-            val configKeys = setOf("log_dir", "log_file", "home_top_tab_hide_names")
             val enabled = gm.tieba.tabswitch.dao.Preferences.getAll()
-                .filterValues { it != false }
+                .filterValues { it == true }
                 .keys
-                .filter { it !in configKeys && !it.startsWith("auto_deobf_") }
+                .filterNot { it.startsWith("auto_deobf_") }
                 .joinToString(",")
             if (enabled.isNotEmpty()) log("已开启功能: $enabled")
         } catch (ignored: Throwable) {
@@ -389,14 +318,26 @@ object Logger {
         }
         try {
             // 会话启动锚点: 与线程数巡检的后续增长曲线对齐, 判断泄漏的起点
-            val threads = NativeCrashGuard.readThreadsCount()
+            val threads = readThreadsCount()
             if (threads != null) log("线程数: $threads")
         } catch (ignored: Throwable) {
         }
-        try {
-            log("原生日志: ${NativeCrashGuard.nativeLogPath() ?: "unavailable"}")
-        } catch (ignored: Throwable) {
+    }
+
+    /** 读取 /proc/self/status 的 Threads 行; 读不到时返回 null。 */
+    private fun readThreadsCount(): Long? = try {
+        java.io.File("/proc/self/status").bufferedReader().use { reader ->
+            var line = reader.readLine()
+            while (line != null) {
+                if (line.startsWith("Threads:")) {
+                    return@use line.substringAfter("Threads:").trim().toLongOrNull()
+                }
+                line = reader.readLine()
+            }
+            null
         }
+    } catch (ignored: Throwable) {
+        null
     }
 
     /**

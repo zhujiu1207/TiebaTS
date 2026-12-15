@@ -1,12 +1,8 @@
 //
-// 三 so 共用的日志宏(纯宏头文件, 无符号链接依赖)。
-// tag 统一为 "TiebaTS"——check 侧原 LOGx 经 inline.h 使用 tag
-// "gm.tieba.tabswitch", 收编后与 hide/classloader 的 "TiebaTS" 一致,
-// logcat 过滤规则按旧 tag 配置的需同步调整;
-// 级别语义修正——check 侧原 inline.h 曾把 LOGI/LOGW 全部映射到
-// ANDROID_LOG_ERROR, logcat 按级别过滤时 INFO 线索与真错误混在一起。
-// crash so 不经此头: 信号处理器内只允许 async-signal-safe 直写,
-// 由 crash.cpp 自行用 write() 实现, 详见其注释。
+// 通用日志宏(纯宏头文件, 无符号链接依赖)。
+// tag 统一为 "TiebaTS", logcat 过滤规则按旧 tag 配置的需同步调整;
+// 级别语义: LOGI/LOGW/LOGE 按 ANDROID_LOG_INFO/WARN/ERROR 原样映射,
+// 不做跨级别折叠(logcat 按级别过滤时 INFO 线索不与真错误混淆)。
 //
 
 #ifndef TS_LOG_H

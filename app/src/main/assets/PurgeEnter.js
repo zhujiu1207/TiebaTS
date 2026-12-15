@@ -168,6 +168,15 @@
                   }
                 }catch(e){}
               }
+              // 门控武装沿快速补拍(2026-12-13): 武装当拍(G0/N0 置位)按设计需
+              // 距武装>=200ms 才屏蔽, 下一拍原本只能等观察者防抖/心跳/Kotlin
+              // 注入驱动, 页面稳定无DOM变动时最长约1s, "创建吧"等屏蔽感知滞后。
+              // 武装后 210ms 补跑一轮 run(), 屏蔽在武装后约210ms内执行;
+              // 补拍复走全部门控复验, 门控已失效则走复位分支, 与常规轮等价;
+              // 仅武装沿触发一次, 常置位期间不重复排布, 无定时器堆积
+              function scheduleFastFollow(){
+                setTimeout(function(){try{run();}catch(e){}},210);
+              }
               function run(){
                 // 单轮扫描无条件先执行: 与旧版 walk() 每轮先跑一致, 签到改写与
                 // 展开点击不受门控约束; 门控只约束 hideAfterForum/hideCreate
@@ -177,13 +186,19 @@
                 // 旁路: 页面无展开/收起键 = 关注吧不足一屏, 列表高度恒为0且
                 // 不存在展开交互, 稳定200ms后直接屏蔽
                 if(gridReady()){
-                  if(!window.__tsG0){window.__tsG0=Date.now();}
+                  if(!window.__tsG0){
+                    window.__tsG0=Date.now();
+                    scheduleFastFollow();
+                  }
                   if(Date.now()-window.__tsG0>=200){
                     hideAfterForum(r.fl,r.T);
                     hideCreate(r.creates);
                   }
                 }else if(!r.expandBtn){
-                  if(!window.__tsN0){window.__tsN0=Date.now();}
+                  if(!window.__tsN0){
+                    window.__tsN0=Date.now();
+                    scheduleFastFollow();
+                  }
                   if(Date.now()-window.__tsN0>=200){
                     forceExpandList();
                     hideAfterForum(r.fl,r.T);

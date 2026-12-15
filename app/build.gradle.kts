@@ -31,7 +31,7 @@ android {
         minSdk = 28
         targetSdk = targetSdkVersion
         versionCode = commitCount
-        versionName = "5.3.6"
+        versionName = "5.3.7"
         if (versionName!!.contains("alpha") || versionName!!.contains("beta")) {
             versionNameSuffix = ".$commitCountSinceLatestTag"
         }
@@ -42,10 +42,12 @@ android {
             cmake {
                 // v7a 曾于 2026-11-25 为 32 位宿主兼容恢复过一天(abiFilters 加 v7a +
                 // inline.c SCNxPTR 编译修复), 同日移除: 双 ABI 包在用户真机上暴露
-                // 新的闪退/签名问题(22.14+5.3.0 也崩, 宿主版本无关), v7a 的 libhide/
-                // libcheck 产物从未经真机 32 位进程验证, 风险大于收益——32 位宿主
+                // 新的闪退/签名问题(22.14+5.3.0 也崩, 宿主版本无关), v7a 产物从未经
+                // 真机 32 位进程验证, 风险大于收益——32 位宿主
                 // 环境回到"反混淆不可用但模块其余功能正常"的既有基线。
-                // 模拟器 x86 系无真机场景, 一并排除
+                // 模拟器 x86 系无真机场景, 一并排除。
+                // 2026-12-13 起原生目标已全部移除(hide/check/crash), 本块与
+                // cpp/CMakeLists.txt 占位保留, 新增 native 目标时沿用 abiFilters
                 abiFilters("arm64-v8a")
                 arguments("-DANDROID_STL=none")
             }

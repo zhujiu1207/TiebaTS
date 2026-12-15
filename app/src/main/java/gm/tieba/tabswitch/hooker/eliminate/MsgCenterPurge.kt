@@ -1,6 +1,5 @@
 package gm.tieba.tabswitch.hooker.eliminate
 
-import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
@@ -36,21 +35,12 @@ class MsgCenterPurge : XposedContext(), IHooker {
         }
 
         try {
-            // 邀您回答屏蔽后未读会累积到消息页角标, 需同时开启免打扰并清空未读
-            silenceInviteAnswer()
-        } catch (tr: Throwable) {
-            logBoth(tr)
-        }
-
-        try {
             purgeInviteAnswer()
         } catch (tr: Throwable) {
             logBoth(tr)
         }
 
         try {
-            // 屏蔽项未读切断: 服务端持续下发未读数, 数据层一次性清理不够,
-            // 需在提醒数据写入层持续归零(红点/角标的唯一来源)
             blockPurgedUnreadCounts()
         } catch (tr: Throwable) {
             logBoth(tr)
@@ -290,12 +280,6 @@ class MsgCenterPurge : XposedContext(), IHooker {
 
         hookAfterConstructor(findClass(MSG_TAB_NOTIFY_MODEL)) { param ->
             try {
-                // 静默只执行一次: MsgTabNotifyModel 每次进入消息页都会重建,
-                // 重复写宿主 SP 并向全总线派发已读消息(幂等但重复触发宿主消息链)
-                if (!sInviteAnswerSilenced) {
-                    sInviteAnswerSilenced = true
-                    silenceInviteAnswer()
-                }
                 val model = param.thisObject
                 for (field in model.javaClass.declaredFields) {
                     if (Modifier.isStatic(field.modifiers)) continue
@@ -409,38 +393,6 @@ class MsgCenterPurge : XposedContext(), IHooker {
         }.onFailure { logBoth("MsgCenterPurge: setBroadcastCount hook 失败 -- ${it.javaClass.simpleName}") }
     }
 
-    // 开启邀您回答的消息免打扰(key_question_msg_no_remind)并清空其未读数,
-    // 等同于在邀您回答页内手动开启免打扰的效果, 否则未读会累积到消息页角标。
-    // 注: 服务端推送会重新写入未读数, 红点的持续归零由 blockPurgedUnreadCounts
-    // 在写入层完成, 此处的一次性清理仅覆盖入口卡片可见性 SP 与既有消息总线
-    private fun silenceInviteAnswer() {
-        try {
-            val helperClass = findClass(SHARED_PREF_HELPER)
-            val helper = XposedHelpers.callStaticMethod(helperClass, "getInstance")
-            XposedHelpers.callMethod(helper, "putBoolean", PREF_NO_REMIND, true)
-            val unreadKey = XposedHelpers.callStaticMethod(
-                helperClass, "getSharedPrefKeyWithAccount", PREF_UNREAD_NUM
-            )
-            XposedHelpers.callMethod(helper, "putInt", unreadKey, 0)
-            dispatchInviteAnswerReadMessage()
-        } catch (ignored: Throwable) {
-        }
-    }
-
-    // 派发邀您回答已读消息(cmd 2008024), 通知角标等重新计算
-    private fun dispatchInviteAnswerReadMessage() {
-        try {
-            val messageManager = XposedHelpers.callStaticMethod(
-                findClass(MESSAGE_MANAGER), "getInstance"
-            )
-            val message = XposedHelpers.newInstance(
-                findClass(CUSTOM_RESPONSE_MESSAGE), INVITE_ANSWER_READ_CMD
-            )
-            XposedHelpers.callMethod(messageManager, "dispatchResponsedMessage", message)
-        } catch (ignored: Throwable) {
-        }
-    }
-
     // BehaviorSubject(混淆类)内部持有 rx.subjects.SubjectSubscriptionManager, 其类名与
     // getLatest() 未被混淆, 以此在未知包装类中读取当前值, 避免硬编码混淆名。
     // 整体防护: 反射失败返回 null 即跳过该字段继续扫描, 不能中断调用方的字段循环
@@ -454,10 +406,6 @@ class MsgCenterPurge : XposedContext(), IHooker {
     }.getOrNull()
 
     companion object {
-        // 邀您回答静默的进程内幂等标记(见 hookAfterConstructor 内注释)
-        @Volatile
-        private var sInviteAnswerSilenced = false
-
         // 消息页容器: 类名收编至 hooker/HostAnchors.kt（与 MsgCenterTab 共用）
         private const val MSG_TAB_NOTIFY_MODEL =
             "com.baidu.tieba.immessagecenter.msgtab.ui.model.MsgTabNotifyModel"
@@ -471,15 +419,8 @@ class MsgCenterPurge : XposedContext(), IHooker {
         private const val NAV_TYPE_FORUM_CHANNEL = 3
         private const val BROADCAST_TITLE = "吧广播"
         private const val BROADCAST_OWNER_NAME = "5"
-        private const val SHARED_PREF_HELPER = "com.baidu.tbadk.core.sharedPref.SharedPrefHelper"
-        private const val MESSAGE_MANAGER = "com.baidu.adp.framework.MessageManager"
-        private const val CUSTOM_RESPONSE_MESSAGE =
-            "com.baidu.adp.framework.message.CustomResponsedMessage"
         private const val NEWS_NOTIFY_MESSAGE = "com.baidu.tbadk.data.NewsNotifyMessage"
         private const val NEWS_REMIND_MESSAGE =
             "com.baidu.tbadk.coreExtra.messageCenter.NewsRemindMessage"
-        private const val PREF_NO_REMIND = "key_question_msg_no_remind"
-        private const val PREF_UNREAD_NUM = "msg_tab_entrance_invitation_answer_unread_num"
-        private const val INVITE_ANSWER_READ_CMD = 2008024
     }
 }
