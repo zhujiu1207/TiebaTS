@@ -6,7 +6,7 @@
 
 一个基于 [libxposed API 102](https://github.com/libxposed/api) 的百度贴吧增强模块，注入宿主 `com.baidu.tieba`。
 
-- 最新适配版本：**23.0.0.2**
+- 最新适配版本：**23.0.1.0**
 - 最低适配版本：**12.53.1.0**
 
 ## 功能
