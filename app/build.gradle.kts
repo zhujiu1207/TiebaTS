@@ -35,7 +35,7 @@ android {
         if (versionName!!.contains("alpha") || versionName!!.contains("beta")) {
             versionNameSuffix = ".$commitCountSinceLatestTag"
         }
-        buildConfigField("String", "TARGET_VERSION", "\"23.0.0.2\"")
+        buildConfigField("String", "TARGET_VERSION", "\"23.0.1.0\"")
         buildConfigField("String", "MIN_VERSION", "\"12.53.1.0\"")
 
         externalNativeBuild {

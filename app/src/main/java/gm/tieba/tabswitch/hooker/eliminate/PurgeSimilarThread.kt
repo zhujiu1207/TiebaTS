@@ -13,7 +13,8 @@ import java.lang.reflect.Modifier
  * 相似帖子整楼卡）。
  *
  * 数据链（22.15.5.0 反编译实证，D:\tsbuild\jadx_22155origin；23.0.0.2 对照见
- * 下文漂移节，D:\tsbuild\jadx_23002origin）：
+ * 下文漂移节，23.0.0.2 反编译目录已删、漂移结论沉淀于模块源注释与
+ * D:\tsbuild\混淆名轮换索引.md）：
  *   服务端 PbPage.DataRes.similar_content (tbclient.PbPage.SimilarContent) →
  *   u7d 在尾部推荐列表为空时存入字段 w0（u7d.java:1176/1199），getter O0() 暴露。
  *   两条路径在首楼条件成立、相似帖子存在且 id > 0 时调用
