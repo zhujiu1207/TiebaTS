@@ -83,8 +83,12 @@ class FreezeHotUpdate : XposedContext(), IHooker {
 
     // H5 离线包版本管理类轮换链(gh8 同型轮换): 钩点7(offline_download)与
     // 钩点8(purgeOfflineBundles)共用单一事实源(2026-12-07 收敛两份逐字
-    // 重复数组)——新版本漂移改这一处即可
+    // 重复数组)——新版本漂移改这一处即可。
+    // 23.0.0.2=es8(g(Map<String,j5f>) 静态单例 o()/实例 l()/B()/s() 与
+    // 309485 引用同位; 22.15.5.0 的 nq8 在本版消失, gh8 已同名异义为
+    // BaseCardInfo 卡片类——无 g(Map), 形状过滤自动排除)
     private val OFFLINE_REPO_CLASSES = arrayOf(
+        "com.baidu.tieba.es8",   // 23.0.0.2
         "com.baidu.tieba.nq8",   // 22.15.5.0
         "com.baidu.tieba.gh8",   // 22.15
         "com.baidu.tieba.kg8",   // 22.14

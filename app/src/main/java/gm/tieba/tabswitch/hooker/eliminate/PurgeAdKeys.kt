@@ -64,8 +64,12 @@ internal object PurgeAdKeys {
     // 游戏悬浮条展示方法候选名(无参 void): 22.11 为 showFloatingBar,
     // 22.12 起 R8 混淆改名(对应原 showFloatingBar 的 s2, hide 为 l2);
     // 22.13 起 s2 被改为带参签名 s2(vh9/ei9), 原 show 语义轮换为 t2(22.14 实证:
-    // t2() 体内 setVisibility(0)+alpha 即原 showFloatingBar)
-    internal val GAME_FLOATING_BAR_SHOW_METHODS = arrayOf("showFloatingBar", "s2", "t2")
+    // t2() 体内 setVisibility(0)+alpha 即原 showFloatingBar);
+    // 23.0.0.2 轮换为 v2(体内 tbFloatingBar2.setVisibility(0)+setAlpha(0.0f)+
+    // TRANSLATION_Y/ALPHA ObjectAnimator 即原 show; 22.15.5.0 的 t2 在本版已被
+    // 带参 t2(pu9)(setupDownloadButton)占用, 无参过滤自动落空; 类未 strip
+    // metadata, 源码 d2 表方法名仍为 "showFloatingBar" 旁证)
+    internal val GAME_FLOATING_BAR_SHOW_METHODS = arrayOf("showFloatingBar", "v2", "s2", "t2")
 
     internal const val FLOATING_BAR_VIEW = "com.baidu.tieba.feed.component.view.TbFloatingBar"
     internal const val BUSINESS_PROMOT_BIZ = "com.baidu.tieba.forum.hybrid.biz.BusinessPromotBiz"

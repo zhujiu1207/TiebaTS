@@ -105,4 +105,47 @@ class DeobfuscationHelperTest {
         // 下界之下
         assertFalse(DeobfuscationHelper.isTbBetweenVersionRequirement("22.16.0.0", "22.20.0.0"))
     }
+
+    // ---- rootCauseOf: 失败弹窗"原因:"段的提炼语义(2026-12-16 用户反馈定案,
+    // 决定性 linker 原文藏在 suppressed 链深处, 弹窗截断吞掉根因) ----
+
+    // 32 位宿主场景的聚合异常形态, suppressed 链逐字取自 2026-12-16 用户日志
+    @Test
+    fun detects32BitHostFromSuppressedChain() {
+        val path1 = UnsatisfiedLinkError("Failed to load native library: dexkit")
+        path1.addSuppressed(UnsatisfiedLinkError(
+            "dlopen failed: \"/data/app/~~x/base.apk!/lib/arm64-v8a/libdexkit.so\" is 64-bit instead of 32-bit"))
+        val agg = IllegalStateException("libdexkit.so 全部 3 条加载路径均失败", path1)
+        val reason = DeobfuscationHelper.rootCauseOf(agg)
+        assertTrue(reason.contains("32 位"))
+        assertTrue(reason.contains("64 位"))
+    }
+
+    // 深层嵌套(suppressed 的 suppressed)同样要命中: toString 递归含全链
+    @Test
+    fun detects32BitThroughDoubleNesting() {
+        val leaf = UnsatisfiedLinkError(
+            "dlopen failed: \"libdexkit.so.arm64-v8a.1013265.so\" is 64-bit instead of 32-bit")
+        val mid = IllegalStateException("路径 3 失败", leaf)
+        val agg = IllegalStateException("全部 3 条加载路径均失败")
+        agg.addSuppressed(mid)
+        assertTrue(DeobfuscationHelper.rootCauseOf(agg).contains("32 位"))
+    }
+
+    @Test
+    fun unknownCauseFallsBackToExportHint() {
+        val reason = DeobfuscationHelper.rootCauseOf(IllegalStateException("path 2 失败"))
+        assertTrue(reason.contains("导出"))
+        // 兜底文案不得暴露原始异常文本(完整堆栈由导出按钮承载)
+        assertFalse(reason.contains("path 2"))
+    }
+
+    @Test
+    fun nullMessageAndPlainRuntimeAlsoFallBack() {
+        val noMsg = RuntimeException()
+        assertTrue(DeobfuscationHelper.rootCauseOf(noMsg).contains("导出"))
+        // 32-bit 判定对大小写不敏感(linker 消息大小写随系统版本可能变化)
+        val upper = UnsatisfiedLinkError("IS 64-BIT INSTEAD OF 32-BIT")
+        assertTrue(DeobfuscationHelper.rootCauseOf(upper).contains("32 位"))
+    }
 }

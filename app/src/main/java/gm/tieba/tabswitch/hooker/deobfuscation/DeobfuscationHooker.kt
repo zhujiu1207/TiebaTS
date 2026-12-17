@@ -3,7 +3,9 @@ package gm.tieba.tabswitch.hooker.deobfuscation
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -18,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import gm.tieba.tabswitch.bridge.XposedBridge
+import gm.tieba.tabswitch.BuildConfig
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.dao.AcRules.countAll
@@ -40,6 +43,9 @@ import gm.tieba.tabswitch.util.isLightMode
 import gm.tieba.tabswitch.util.restart
 import gm.tieba.tabswitch.widget.TbToast
 import java.lang.ref.WeakReference
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -88,6 +94,11 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
     // 最近一条进度文案: Activity 重建(旋转/切后台被回收)后重挂面板时恢复显示
     @Volatile
     private var mLatestMessage: String = ""
+
+    // 最近一次失败的异常(扫描线程写, UI 线程读): 失败弹窗"原因:"段与导出报告
+    // 的数据源。看门狗超时等无异常路径置 null, 弹窗不加原因段
+    @Volatile
+    private var mLastFailureCause: Throwable? = null
 
     override fun key(): String {
         return "deobfs"
@@ -289,6 +300,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                 if (transitionState(STATE_SCANNING, STATE_FAILED)) {
                     val failCount = DeobfuscationHelper.incDeobfsFailCount(context)
                     recordDeobfsRun("失败#$failCount: ${it.javaClass.simpleName}")
+                    mLastFailureCause = it
                     showTerminal("反混淆失败", "处理失败(第${failCount}次)\n建议重启贴吧重试", false)
                 }
             }
@@ -349,6 +361,7 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                         Logger.log("Deobfuscation 看门狗: 扫描超过 ${DEOBFUSCATION_TIMEOUT_MINUTES} 分钟未完成, 释放界面")
                         recordDeobfsRun("失败: 扫描超时${DEOBFUSCATION_TIMEOUT_MINUTES}分钟(疑似挂起)")
                         DeobfuscationHelper.incDeobfsFailCount(context)
+                        mLastFailureCause = null
                         showTerminal(
                             "反混淆超时",
                             "反混淆超过${DEOBFUSCATION_TIMEOUT_MINUTES}分钟未完成\n建议重启贴吧重试",
@@ -389,9 +402,13 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                 recordDeobfsRun(
                     "失败#${failCount}: ${e.javaClass.simpleName}: ${e.message?.take(100) ?: "无信息"}"
                 )
+                mLastFailureCause = e
+                // 原始堆栈不再进弹窗正文: 600 字符截断恰好吞掉 suppressed 链深处的
+                // 决定性根因(2026-12-16 用户案例), 用户视角一句话原因 + 完整异常链
+                // 走导出报告更有效
                 showTerminal(
                     "反混淆失败",
-                    "处理失败(第${failCount}次)\n${Log.getStackTraceString(e).take(600)}",
+                    "处理失败(第${failCount}次)\n建议重启贴吧重试",
                     false
                 )
             }
@@ -564,10 +581,20 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
         }
     }
 
-    // 结束态(完成/失败/超时): 面板就地切换标题/文案, 隐藏进度行, 显示自绘按钮
+    // 结束态(完成/失败/超时): 面板就地切换标题/文案, 隐藏进度行, 显示自绘按钮。
+    // 失败态(带异常)在正文前插"原因:"段(rootCauseOf 提炼的根因一句话), 并把
+    // 原始堆栈从正文移入导出报告——600 字符截断曾把 suppressed 链深处的决定性
+    // 原文(is 64-bit instead of 32-bit)恰好截掉, 弹窗反而看不见根因
     private fun showTerminal(title: String, message: String, showRestart: Boolean) {
+        // 失败且带异常时拼原因段; 完成态/超时态(cause 为 null)不加
+        val cause = mLastFailureCause?.takeIf { !showRestart }
+        val fullMessage = if (cause != null) {
+            "原因: ${DeobfuscationHelper.rootCauseOf(cause)}\n$message"
+        } else {
+            message
+        }
         if (!mUiReady) {
-            toastTerminal(message, showRestart)
+            toastTerminal(fullMessage, showRestart)
             return
         }
         runOnUiThread {
@@ -576,14 +603,14 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
             val activity = dialog?.ownerActivity
             if (activity == null || activity.isDestroyed || activity.isFinishing || row == null || !dialog.isShowing) {
                 dismissDialog()
-                toastTerminal(message, showRestart)
+                toastTerminal(fullMessage, showRestart)
                 return@runOnUiThread
             }
             runCatching {
                 val colors = PanelColors(isLightMode(activity))
                 val dp = { v: Float -> dipToPx(activity, v) }
                 mTitleText?.text = title
-                mMessageText?.text = message
+                mMessageText?.text = fullMessage
                 mProgressRow?.visibility = View.GONE
                 row.removeAllViews()
                 val buttonParams = LinearLayout.LayoutParams(
@@ -594,9 +621,74 @@ class DeobfuscationHooker(private val mMatchers: List<Matcher>) : XposedContext(
                     // 规则/版本号已落盘, 下次冷启动自然生效
                     row.addView(textButton(activity, colors, "重启贴吧", true) { restart(activity) }, buttonParams)
                 } else {
-                    row.addView(textButton(activity, colors, "关闭", false) { dismissDialog() }, buttonParams)
+                    // 失败态双按钮: 导出拉起系统分享面板(报告含环境头/完整异常链/
+                    // 日志尾部), 关闭为纯文字副按钮, 横排等宽
+                    val cellParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(42f), 1f
+                    )
+                    val buttonLine = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(textButton(activity, colors, "导出", false) { exportFailureReport(activity) }, cellParams)
+                        addView(
+                            textButton(activity, colors, "关闭", false) { dismissDialog() },
+                            cellParams.apply { marginStart = dp(10f) }
+                        )
+                    }
+                    row.addView(buttonLine, buttonParams)
                 }
                 row.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    // 失败报告导出: 后台组装(环境头 + 原因判定 + 完整异常链 + 模块日志尾部,
+    // 日志尾部读 SAF 有 I/O 延迟), 回主线程拉起系统分享面板。形态与 XposedInit
+    // "规则异常"对话框的"重试并导出日志"一致; 无异常(超时)时堆栈段写占位说明
+    private fun exportFailureReport(activity: Activity) {
+        val cause = mLastFailureCause
+        thread {
+            val report = buildString {
+                appendLine("===== TiebaTS 反混淆失败报告 =====")
+                appendLine("时间: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())}")
+                appendLine("模块: ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
+                appendLine("贴吧: ${DeobfuscationHelper.sCurrentTbVersion}")
+                appendLine(
+                    "设备: ${Build.MANUFACTURER} ${Build.MODEL}, " +
+                        "Android ${Build.VERSION.RELEASE}(API ${Build.VERSION.SDK_INT})"
+                )
+                appendLine("ABI: ${Build.SUPPORTED_ABIS.joinToString(",")}")
+                appendLine("进程位数: ${if (android.os.Process.is64Bit()) "64" else "32"} 位")
+                appendLine("反混淆失败计数: ${DeobfuscationHelper.getDeobfsFailCount(activity)}")
+                appendLine("上次反混淆事件: ${DeobfuscationHelper.getDeobfsRun()}")
+                appendLine("运行日志开关: ${if (Logger.isEnabled()) "开" else "关"}")
+                if (cause != null) {
+                    appendLine("原因判定: ${DeobfuscationHelper.rootCauseOf(cause)}")
+                    appendLine()
+                    appendLine("===== 异常链 =====")
+                    appendLine(Log.getStackTraceString(cause))
+                } else {
+                    appendLine("原因判定: 扫描超时(无异常对象)")
+                }
+                appendLine()
+                appendLine("===== 模块日志(尾部) =====")
+                // Binder 事务上限约 1MB: 完整异常链 + 256KB 日志尾部塞 EXTRA_TEXT 会
+                // 超 TransactionTooLargeException, ChooserActivity 启动失败(模拟器
+                // 实证)。日志尾部截 64KB: 足够覆盖本轮失败现场, 总报告安全余量内
+                val logText = Logger.readLogTail(maxBytes = 64L * 1024)
+                appendLine(
+                    if (logText.isNullOrBlank()) "(无: 日志开关未开启或日志文件为空)" else logText
+                )
+            }
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "TiebaTS 反混淆失败报告")
+                putExtra(Intent.EXTRA_TEXT, report)
+            }
+            runOnUiThread {
+                runCatching {
+                    activity.startActivity(Intent.createChooser(share, "导出失败报告"))
+                }
             }
         }
     }

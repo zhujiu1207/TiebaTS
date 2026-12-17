@@ -12,7 +12,8 @@ import java.lang.reflect.Modifier
  * 屏蔽帖子内「相似内容推荐」卡（楼主层与评论区之间的两张卡：相似标题卡 +
  * 相似帖子整楼卡）。
  *
- * 数据链（22.15.5.0 反编译实证，D:\tsbuild\jadx_22155origin）：
+ * 数据链（22.15.5.0 反编译实证，D:\tsbuild\jadx_22155origin；23.0.0.2 对照见
+ * 下文漂移节，D:\tsbuild\jadx_23002origin）：
  *   服务端 PbPage.DataRes.similar_content (tbclient.PbPage.SimilarContent) →
  *   u7d 在尾部推荐列表为空时存入字段 w0（u7d.java:1176/1199），getter O0() 暴露。
  *   两条路径在首楼条件成立、相似帖子存在且 id > 0 时调用
@@ -29,17 +30,21 @@ import java.lang.reflect.Modifier
  *   选择让 getter 返回 null，沿用宿主缺少相似内容时的后续分支（含其他推荐）。
  *   直接跳过 B 仍会让 s/q 提前返回，上层 M/o 均未使用该整数返回值。
  *
- * 跨版本漂移（三版本对照，兼容窗口 = 最新 3 版）：
- *   - PbPage 数据类名轮换：22.14 jwc / 22.15.1.1 lxc / 22.15.5.0 u7d——不可
+ * 跨版本漂移（版本对照，兼容窗口 = 最新 3 版）：
+ *   - PbPage 数据类名轮换：22.14 jwc / 22.15.1.1 lxc / 22.15.5.0 u7d /
+ *     23.0.0.2 wbd（wbd.A0 为唯一 SimilarContent 字段）——不可
  *     硬编码，从锚点方法动态取得；
- *   - getter 名漂移：N0() → O0()（Kotlin 属性名 similarContent 与字段名 w0
+ *   - getter 名漂移：N0() → O0() → S0()（Kotlin 属性名 similarContent 与字段名
  *     三版本一致，但按形状定位不依赖混淆名）；
- *   - 锚点：LegacyHeaderBusinessKt 类名未混淆三版本稳定（PurgeAdKeys 已有
- *     常量），insertSimilarThread 在三版本中均为字母 B、形状一致
+ *   - 锚点字母漂移：LegacyHeaderBusinessKt 类名未混淆各版本稳定（PurgeAdKeys
+ *     已有常量），insertSimilarThread 22.14~22.15.5.0 为字母 B、形状一致
  *     (PbData, ArrayList, int, PbFragment混淆类) 的静态 int 方法——同类静态
  *     int 方法中唯一（W 2 参且 [1]=List 非 ArrayList；f/s/x 均 3 参；q 8 参；
- *     A 同为 4 参但返回引用类型）。从 B 的 params[0] 取得
- *     PbPage 数据类，类名轮换自动适配。
+ *     A 同为 4 参但返回引用类型）。23.0.0.2 起 4 参 B 已被重写为 3 参
+ *     (AI 卡插入语义)，新的唯一形状锚点是字母 K(wbd, ArrayList<cg>, int, ffd)
+ *     (LegacyHeaderBusinessKt.java:592, [1]=ArrayList+[2]=int 形状过滤下唯一；
+ *     第四参类型 22.15.5.0=dbd → 23.0.0.2=ffd 同代轮换)，从 K 的 params[0]
+ *     取得 PbPage 数据类，类名轮换自动适配。
  *   本功能只有一个钩点，匹配失败交给 XposedInit 记入 exceptions，供设置页展示。
  */
 class PurgeSimilarThread : XposedContext(), IHooker {

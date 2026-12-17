@@ -62,17 +62,24 @@ class FoldTopCardView : XposedContext(), IHooker {
         const val NATIVE_STATE_TIMEOUT_MS = 2_000L
 
         // 导航栏透明度联动入口按宿主版本轮换(2026-11-13 四版逐一核对,
-        // 2026-11-25 补 22.15, 2026-12-06 补 22.15.5.0):
+        // 2026-11-25 补 22.15, 2026-12-06 补 22.15.5.0, 2026-12-17 补 23.0.0.2):
         // 门面类.j(activity) 返回 NavigationBarController, 其 alpha 方法(float)把
-        // 标题栏背景/图标/吧名/文字整体渐变到给定透明度。22.15.5.0 门面类是
+        // 标题栏背景/图标/吧名/文字整体渐变到给定透明度。23.0.0.2 门面类是
+        // pka(alpha 方法 v2, j(FragmentActivity) 同串
+        // "NavigationBarController must not be null!!!" 全库唯一命中,
+        // 辅助类型 aja→vka 同代轮换; 22.15.5.0 门面类 uia 在本版 ABSENT,
+        // 控制器 alpha 方法 i2 已回收为静态合成方法名)、22.15.5.0 门面类是
         // uia(alpha 方法 i2, 方法布局与 22.15.1.1 的 w8a 同构 len=15246, 差异仅类型名轮换 c9a→aja/y8a→wia 等 41 行)、
         // 22.14/22.15.1.1 门面类是 x7a/w8a(方法布局同构, NavigationBarController
-        // 的 alpha 方法 f2(float) 在 22.15.5.0 轮换为 i2(float), 体内
-        // forumIcon/forumName/barBgView.setAlpha 逐字一致)——22.13 及以下
+        // 的 alpha 方法 f2(float) 在 22.15.5.0 轮换为 i2(float)、23.0.0.2 轮换为
+        // v2(float), 体内 forumIcon/forumName/barBgView.setAlpha 逐字一致;
+        // 23.0.0.2 的 v2 是同方法表内唯一做 barBgView.setAlpha 的 float 方法,
+        // s2=scaleX/scaleY、t2=attentionBtn alpha 按形状区分)——22.13 及以下
         // x7a 是不相干的 PopInfo 配置类, 反射会命中错误签名, 必须按版本取表。
         // 三元组第二元素 = 控制器上的 alpha 方法名(非门面方法名; 门面 j 由
         // 消费侧按"返回类型上存在该 alpha 方法"自动选出)
         val NAV_ALPHA_ROUTES: List<Triple<String, String, String>> = listOf(
+            Triple("com.baidu.tieba.pka", "v2", "23.0.0.2"),
             Triple("com.baidu.tieba.uia", "i2", "22.15.5.0"),
             Triple("com.baidu.tieba.w8a", "f2", "22.15.0.0"),
             Triple("com.baidu.tieba.x7a", "f2", "22.14.0.0"),

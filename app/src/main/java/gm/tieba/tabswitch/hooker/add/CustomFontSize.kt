@@ -2,9 +2,15 @@ package gm.tieba.tabswitch.hooker.add
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Color
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -22,8 +28,10 @@ import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.dipToPx
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
 import gm.tieba.tabswitch.util.getDialogTheme
+import gm.tieba.tabswitch.util.isLightMode
 import gm.tieba.tabswitch.widget.TbToast
 import gm.tieba.tabswitch.widget.TbToast.Companion.showTbToast
+import java.lang.reflect.Method
 
 /**
  * 帖子内标题/正文/回复/楼中楼字体大小自定义。
@@ -107,10 +115,15 @@ class CustomFontSize : XposedContext(), IHooker {
     }
 
     // 正文链：首楼字号助手类名三版本轮换（jfe→i4e→c3e 同型，方法布局逐行
-    // 同构：public static final int c()/e() 无参）。按形状过滤（static int
+    // 同构：public static final int c()/e() 无参；23.0.0.2 轮换为 lke,
+    // a/b/c/d/e 布局逐字同构, c() 内部仍走 TbConfig.getContentSize();
+    // 22.15.5.0 的 jfe 在 23.0.0.2 已消失）。按形状过滤（static int
     // 无参）免疫同名异义，单类失败降级留痕不影响其余候选。
     private fun hookFirstFloorHelper() {
-        val helpers = arrayOf("com.baidu.tieba.jfe", "com.baidu.tieba.i4e", "com.baidu.tieba.c3e")
+        val helpers = arrayOf(
+            "com.baidu.tieba.lke", "com.baidu.tieba.jfe",
+            "com.baidu.tieba.i4e", "com.baidu.tieba.c3e"
+        )
         helpers.forEach { className ->
             runCatching {
                 val clazz = findClass(className)
@@ -133,10 +146,25 @@ class CustomFontSize : XposedContext(), IHooker {
     }
 
     // 标题字号：标题控制器类名三版本轮换（v3e→ysd→wrd 同型，方法布局逐行
-    // 同构），内部类 b（字号变化消息回调）同步覆盖。单类失败降级留痕
-    // 不影响其余候选。
+    // 同构；23.0.0.2 轮换为 u8e, g() 标题构建在 224 行、体内 lke.b()/lke.d()
+    // 与 v3e:224 的 jfe.b()/jfe.d() 逐字同构, EMManager.setTextSize 链全同位;
+    // 22.15.5.0 的 v3e 在 23.0.0.2 已消失）、内部类 b（字号变化消息回调）同步覆盖。
+    // 单类失败降级留痕不影响其余候选。
+    //
+    // 23.0.0.2 重设路径（2026-12-17 用户反馈标题失效后反编译定位）：u8e 新增
+    // 无参 i()（u8e.java:266, EMManager.from(d).setTextSize(lke.b()) 重设宿主
+    // 默认字号），由 PbFragment 注册的 2001315 监听器经 r6e.x4() 调用
+    // （PbFragment.java:7194 → r6e.java:10947）——x4 是宿主字号/页面重设链
+    // （PbListView.O(tbfontsize33)+各组件重设），22.15.5.0 及更早版本无此
+    // 无参 i()（v3e 的 i 是 i(BdTypeRecyclerView) 移除 header，签名不同），
+    // g()/b.onMessage 两钩点都拦不住这条链，after g() 设置的缩放被 i() 覆盖。
+    // 修复：无参 void i() 存在时补挂 after（回调里 d 非空、刚被宿主重设为
+    // 默认值，重新按档位缩放）；旧版无此方法自动跳过，兼容窗口内两代行为一致。
     private fun hookTitleControllers() {
-        val controllers = arrayOf("com.baidu.tieba.v3e", "com.baidu.tieba.ysd", "com.baidu.tieba.wrd")
+        val controllers = arrayOf(
+            "com.baidu.tieba.u8e", "com.baidu.tieba.v3e",
+            "com.baidu.tieba.ysd", "com.baidu.tieba.wrd"
+        )
         controllers.forEach { className ->
             runCatching {
                 val clazz = findClass(className)
@@ -145,6 +173,19 @@ class CustomFontSize : XposedContext(), IHooker {
                 // 形状过滤免疫同名异义）
                 clazz.declaredMethods.filter { m ->
                     m.name == "g" && m.parameterTypes.isEmpty() &&
+                        m.returnType == Void.TYPE &&
+                        !java.lang.reflect.Modifier.isStatic(m.modifiers)
+                }.forEach { m ->
+                    hookAfterMethod(m) { param ->
+                        applyTitleStyle(param.thisObject)
+                    }
+                    hooked++
+                }
+                // 无参 void i(): 23.0.0.2 新增的标题字号重设入口（宿主 2001315
+                // 消息链调用），after 重新缩放。按"无参+void+非静态"形状探测,
+                // 旧版同名 i(BdTypeRecyclerView) 双参方法不命中, 自动跳过
+                clazz.declaredMethods.filter { m ->
+                    m.name == "i" && m.parameterTypes.isEmpty() &&
                         m.returnType == Void.TYPE &&
                         !java.lang.reflect.Modifier.isStatic(m.modifiers)
                 }.forEach { m ->
@@ -217,14 +258,28 @@ class CustomFontSize : XposedContext(), IHooker {
         }
 
         /**
-         * 首楼正文缩放（防双重缩放，审查轮修正）：jfe.c() 在非灰测用户上内部
-         * 走 TbConfig.getContentSize()（已被回复钩乘 REPLY），after 再乘 FIRST
-         * 会叠加成 orig×REPLY×FIRST。反射调 e()（isPbFirstFloorStyleNewTest，
-         * 三版本同名同形 static boolean）区分分支：
-         * - e()=true（dimen 分支）：result 未含回复缩放，乘 FIRST；
-         * - e()=false（内层已乘 REPLY）：先除 REPLY 抵消再乘 FIRST。
-         * e() 反射失败（漂移）时按 e()=false 口径保守处理——绝大多数用户非
-         * 灰测，且回复滑条=100 时两种口径等价。
+         * 首楼正文缩放（防双重缩放，23.0.0.2 三分支修正）：助手类 c() 的分支
+         * 结构随版本演进：
+         * - 22.x（jfe/i4e/c3e）：两分支 = e() ? dimen : TbConfig.getContentSize()；
+         * - 23.0.0.2（lke）新增最外层灰测分支（lke.java:85）：TbFontScaleUtil.
+         *   isEnabled()（=UbsABTestHelper.isFontSizeOptTest，宿主全局字号缩放灰测）
+         *   命中时走 scaleTextSize/scaleTextSizeByDimen（按系统字号比例缩放常量/
+         *   dimen，【不经过 TbConfig.getContentSize()】），仅灰测未命中才落旧两分支。
+         * "某些帖子正文失效"即 isEnabled 命中的会话：模块原按 e() 二分——e()=false
+         * 一律按"内层已乘 REPLY"口径先除后乘，而灰测分支原始值未含 REPLY，除以
+         * REPLY 再乘 FIRST 得到错误字号（FIRST=200/REPLY=100 时被放大 2 倍后只
+         * 乘 2 倍→4 倍；FIRST<REPLY 时反向变小）。
+         * 修正：反射调 TbFontScaleUtil.isEnabled()（23.0.0.2 新增的灰测工具类，
+         * 22.15.5.0/22.15.1.1/22.14.1.0 三版 dex 层 NOT-FOUND 实锤 ABSENT——
+         * 旧版无灰测分支，findClass 失败走 getOrDefault(false) 恰好落旧 e() 二分
+         * 口径，行为正确）先分灰测内外；灰测内(未含REPLY)直接乘 FIRST，灰测外
+         * 再按 e() 二分保持旧口径。isEnabled 反射失败按 false（绝大多数用户非
+         * 灰测）保守处理。
+         *
+         * Method 对象缓存（审查轮修正）：isEnabled/e 的反射查找每次回调都做，
+         * 首楼列表渲染是热路径——两个 Method 按 helperClass 缓存（isEnabled 是
+         * 静态无参查找结果恒定；e 依赖 helperClass 类名），**值**每次调用现取
+         * （isEnabled 是宿主灰测开关，运行时可变，不可缓存值）。
          */
         @JvmStatic
         fun scaleFirstFloorResult(param: XC_MethodHook.MethodHookParam, helperClass: String) {
@@ -233,18 +288,53 @@ class CustomFontSize : XposedContext(), IHooker {
             val reply = scaleOf(KEY_REPLY_SCALE)
             val original = param.result as? Int ?: return
             if (first == SCALE_DEFAULT && reply == SCALE_DEFAULT) return
-            val hitNew = runCatching {
-                val helper = findClass(helperClass)
-                val e = helper.getDeclaredMethod("e")
-                e.isAccessible = true
-                e.invoke(null) as Boolean
+            val fontScaleEnabled = runCatching {
+                sIsEnabledMethod?.invoke(null) as Boolean
             }.getOrDefault(false)
+            val hitNew = if (fontScaleEnabled) {
+                // 灰测分支原始值未经回复链（与旧 dimen 分支同口径），直接乘 FIRST
+                true
+            } else {
+                runCatching {
+                    eMethod(helperClass)?.invoke(null) as Boolean
+                }.getOrDefault(false)
+            }
             param.result = if (hitNew) {
-                // dimen 分支：原始值未经回复链缩放
+                // dimen/灰测分支：原始值未经回复链缩放
                 Math.round(original * first / 100f)
             } else {
                 // 内层已乘 REPLY：抵消后换乘 FIRST（reply=0 不可能，scaleOf 下限 50）
                 Math.round(original * first.toFloat() / reply)
+            }
+        }
+
+        // isEnabled 反射 Method 缓存（23.0.0.2 新增类, 旧版 ABSENT; null=查找
+        // 失败也定格, 不再重试；值每次调用现取）
+        private val sIsEnabledMethod: Method? by lazy {
+            runCatching {
+                val util = findClass("com.baidu.tbadk.core.util.TbFontScaleUtil")
+                val m = util.getDeclaredMethod("isEnabled")
+                m.isAccessible = true
+                m
+            }.getOrNull()
+        }
+
+        // e() 反射 Method 按 helperClass 缓存（同 helper 类查找结果恒定；
+        // null=查找失败也缓存, 免疫漂移类的反复查找开销）
+        private val sEMethods = HashMap<String, Method?>()
+
+        private fun eMethod(helperClass: String): Method? = synchronized(sEMethods) {
+            if (sEMethods.containsKey(helperClass)) {
+                sEMethods[helperClass]
+            } else {
+                val resolved = runCatching {
+                    val helper = findClass(helperClass)
+                    val e = helper.getDeclaredMethod("e")
+                    e.isAccessible = true
+                    e
+                }.getOrNull()
+                sEMethods[helperClass] = resolved
+                resolved
             }
         }
 
@@ -359,38 +449,102 @@ class CustomFontSize : XposedContext(), IHooker {
             KEY_LZL_SCALE to "楼中楼"
         )
 
-        // 配置弹窗: 字号滑条(50%~200%)。保存时统一落盘; 字号钩子回调实时读
-        // 偏好, 重新渲染的楼层即按新值生效(已渲染楼层滑动回收重建后生效);
-        // 首次开启主开关需重启贴吧(hooker 注册门)
+        // 配置弹窗: 字号滑条(50%~200%)+标签行内嵌数值输入框。条目标签
+        // ("帖子标题：152%")的数字部分是 EditText, 与滑条双向实时联动(无需
+        // 回车): 输入合法值(50~200)逐键驱动滑条到该位置, 滑条拖动反向同步
+        // 输入框——保存逻辑只读滑条 progress, 输入框非法/中间态输入静默跳过
+        // (不落盘不改滑条, 滑条仍保持上次合法值)。保存时统一落盘; 字号钩子
+        // 回调实时读偏好, 重新渲染的楼层即按新值生效(已渲染楼层滑动回收重建后
+        // 生效); 首次开启主开关需重启贴吧(hooker 注册门)
         fun showConfigDialog(activity: android.app.Activity, onSaved: (Boolean) -> Unit) {
             val wasOn = getBoolean(KEY_SWITCH)
+            val isLight = isLightMode(getContext())
             val listLayout = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 // 上下留白对齐低配模式弹窗节奏(标题/按钮不贴行)
                 setPadding(0, dipToPx(activity, 8f), 0, dipToPx(activity, 8f))
             }
 
-            // 滑条行: 标签+当前百分比 文本在上, SeekBar 在下, 顺序与 SCALE_ITEMS 一致
+            // 条目行: 标签文本+数字输入框+“%”后缀 同一行, 滑条在其下, 顺序与
+            // SCALE_ITEMS 一致。输入框宽约 44dp 居中数字, 深色模式显式白字
+            // (EditText 不走宿主皮肤系统)
             val seekBars = ArrayList<SeekBar>(SCALE_ITEMS.size)
             SCALE_ITEMS.forEach { (key, label) ->
-                val valueView = TextView(activity).apply {
+                val labelRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                labelRow.addView(TextView(activity).apply {
                     textSize = 14f
-                    text = formatScale(label, scaleOf(key))
+                    text = "$label："
+                }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ))
+                // 双向实时联动哨兵: 滑条回写输入框会再触发 TextWatcher, 置位期
+                // 直接放行, 防止 percent↔progress 往返改写死循环(数值本就相等,
+                // 语义无害但徒增回调)
+                var syncing = false
+                val input = EditText(activity).apply {
+                    setText(scaleOf(key).toString())
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    // 单行数字, 长度限制=3 位(上限 200), 非法值不落盘
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(3))
+                    if (!isLight) {
+                        setTextColor(Color.WHITE)
+                        setHintTextColor(Color.GRAY)
+                    }
+                    gravity = Gravity.CENTER
+                    textSize = 14f
+                    // 去掉默认下划线背景, 视觉融入标签行(深浅模式通用)
+                    background = null
+                    minWidth = dipToPx(activity, 44f)
+                    setPadding(0, 0, 0, 0)
                 }
                 val seek = SeekBar(activity).apply {
                     max = SCALE_MAX - SCALE_MIN
                     progress = scaleOf(key) - SCALE_MIN
                     setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                            valueView.text = formatScale(label, SCALE_MIN + value)
+                            val percent = SCALE_MIN + value
+                            // 拖动时仅当输入框有差异才回写, 避免打断正在输入的内容
+                            if (input.text.toString() != percent.toString()) {
+                                syncing = true
+                                input.setText(percent.toString())
+                                syncing = false
+                            }
                         }
 
                         override fun onStartTrackingTouch(bar: SeekBar) {}
                         override fun onStopTrackingTouch(bar: SeekBar) {}
                     })
                 }
+                // 输入实时驱动滑条: 每次文本变化即解析, 合法值(50~200)立即同步
+                // progress; 非法/越界/中间态(如输入 "1" 准备继续输 "15")只跳过
+                // 不同步, 不改写文本不打断输入——滑条保持上次合法值, 保存只读
+                // progress 所以非法残留天然不落盘
+                input.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        if (syncing) return
+                        val percent = s?.toString()?.toIntOrNull() ?: return
+                        if (percent in SCALE_MIN..SCALE_MAX) {
+                            syncing = true
+                            seek.progress = percent - SCALE_MIN
+                            syncing = false
+                        }
+                    }
+                })
+                labelRow.addView(input)
+                labelRow.addView(TextView(activity).apply {
+                    textSize = 14f
+                    text = "%"
+                })
                 seekBars.add(seek)
-                listLayout.addView(valueView, LinearLayout.LayoutParams(
+                // 行级 margin(水平 24dp+顶距 6dp): 行内子控件不带 margin,
+                // 由 gravity CENTER_VERTICAL 统一垂直居中——margin 加在单个
+                // 子控件上会把该控件挤出居中线(标签被压低, 2026-12-17 前科)
+                listLayout.addView(labelRow, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(dipToPx(activity, 24f), dipToPx(activity, 6f), dipToPx(activity, 24f), 0) })
                 listLayout.addView(seek, LinearLayout.LayoutParams(
@@ -428,8 +582,5 @@ class CustomFontSize : XposedContext(), IHooker {
             alert.show()
             fixAlertDialogWidth(alert)
         }
-
-        private fun formatScale(label: String, scale: Int): String =
-            "$label：${scale}%${if (scale == SCALE_DEFAULT) "（默认）" else ""}"
     }
 }

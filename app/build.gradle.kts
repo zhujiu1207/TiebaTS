@@ -31,11 +31,11 @@ android {
         minSdk = 28
         targetSdk = targetSdkVersion
         versionCode = commitCount
-        versionName = "5.3.7"
+        versionName = "5.4.0"
         if (versionName!!.contains("alpha") || versionName!!.contains("beta")) {
             versionNameSuffix = ".$commitCountSinceLatestTag"
         }
-        buildConfigField("String", "TARGET_VERSION", "\"22.15.5.0\"")
+        buildConfigField("String", "TARGET_VERSION", "\"23.0.0.2\"")
         buildConfigField("String", "MIN_VERSION", "\"12.53.1.0\"")
 
         externalNativeBuild {

@@ -299,4 +299,53 @@ object DeobfuscationHelper {
         return (isTbSatisfyVersionRequirement(lower)
                 && (!isTbSatisfyVersionRequirement(upper) || sCurrentTbVersion == upper))
     }
+
+    // 失败弹窗"原因:"段的提炼规则表。顺序即优先级: 首个命中者生效。每条 =
+    // (全链文本匹配子串, 用户向文案)。2026-12-16 用户反馈定案: libdexkit 三路
+    // 加载全败时决定性的 linker 原文(is 64-bit instead of 32-bit 等)藏在
+    // suppressed 链深处, 600 字符截断后弹窗只见聚合 ULE 首行, 用户无从得知
+    // 真正原因; 这里把高频根因翻成可行动的一句话。匹配走小写化包含, 对
+    // cause + cause chain + suppressed 全树拼接出的文本做子串查找,
+    // 不依赖异常类型与嵌套层级
+    private val FAILURE_HINTS = listOf(
+        // 32 位宿主进程装单 arm64 模块(2026-11-25 vivo 真机/2026-12-16 用户反馈
+        // 两例实证, dlopen 原文逐字为 "is 64-bit instead of 32-bit")
+        "is 64-bit instead of 32-bit" to
+            "宿主贴吧是 32 位进程, 模块仅含 64 位库, 反混淆无法执行。\n" +
+            "请换装 64 位(arm64-v8a)贴吧安装包后重试",
+        // 16KB 页内核设备载 4KB 对齐旧库(dexkit 2.0.6 前科, 现行 2.3.1 已对齐,
+        // 保留此腿防依赖降级/缓存旧包复发)
+        "page size" to "设备内核页大小与库对齐不符, 库被拒载",
+    )
+
+    // 弹窗"原因:"行未命中任何已知模式时的兜底文案: 提示用户导出获取根因,
+    // 不暴露原始异常文本(完整堆栈由"导出"按钮承载)
+    private const val FAILURE_REASON_FALLBACK =
+        "未知原因, 请点下方\"导出\"反馈日志"
+
+    /**
+     * 从失败异常链提炼用户可读的根因, 供反混淆失败弹窗的"原因:"段显示。
+     *
+     * <p>输入是 [DexKitLoader.ensureLoaded] 抛出的聚合异常(各级失败以 suppressed
+     * 挂载)或反混淆流程的任意 Throwable。决定性原文通常在 suppressed 链深处,
+     * 而 [Throwable.toString] 不打印 suppressed(只有 printStackTrace 会), 必须
+     * 显式递归遍历 cause chain + suppressed 树拼接全文再子串匹配。纯字符串
+     * 处理, JVM 单测可直接覆盖(用例异常链逐字取自 2026-12-16 用户日志)。
+     */
+    fun rootCauseOf(cause: Throwable): String {
+        val text = StringBuilder()
+        // 防御环: 异常链理论上无环(JVM 禁止自因), 深度上限仅防第三方实现异常
+        fun walk(tr: Throwable, depth: Int) {
+            if (depth > 16) return
+            text.append(tr.javaClass.name).append(": ").append(tr.message).append('\n')
+            tr.cause?.let { walk(it, depth + 1) }
+            for (suppressed in tr.suppressed) walk(suppressed, depth + 1)
+        }
+        walk(cause, 0)
+        val lower = text.toString().lowercase()
+        for ((needle, reason) in FAILURE_HINTS) {
+            if (needle in lower) return reason
+        }
+        return FAILURE_REASON_FALLBACK
+    }
 }

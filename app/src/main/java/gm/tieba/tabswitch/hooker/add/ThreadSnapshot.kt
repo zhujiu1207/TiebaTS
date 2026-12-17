@@ -66,18 +66,25 @@ class ThreadSnapshot : XposedContext(), IHooker {
         // parse PbListResIdl → gud.b 转 PbPageResIdl); 22.15.1.1 同链路轮换为
         // nvd(mvd 基类, "PbFirstRequestModel", URL c/f/pb/firstPage 逐字同构);
         // 22.15.5.0 轮换为 k6e(j6e 基类, "PbFirstRequestModel" 同串, convert 位于
-        // 内部类 k6e$a, convert(byte[],String) 形状逐字同构)。
+        // 内部类 k6e$a, convert(byte[],String) 形状逐字同构);
+        // 23.0.0.2 轮换为 lbe(kbe 基类取代 j6e/mvd, "PbFirstRequestModel" 同串,
+        // URL c/f/pb/firstPage?cmd=309751&format=protobuf 逐字同构, convert 位于
+        // 内部类 lbe$a, 内部类基类 hsb); 22.15.5.0 的 k6e 在 23.0.0.2 已同名异义
+        // 为 PB 页数据/事件中心类(无 convert)。
         // 诊断实证: gud.b 有流量而 ajd$a.convert 零触发——请求模型是 lud 不是 ajd
         // (ajd 是同构的旧变体, 运行时不走)。mud 是 lud 的兄弟变体(重载/翻页),
         // 22.15.1.1 对应 ovd("PbFullRequestModel", URL c/f/pb/page), 22.15.5.0
         // 对应 l6e(j6e 基类, "PbFullRequestModel" 同串, convert 位于 l6e$a),
-        // 一并挂上。
+        // 23.0.0.2 对应 mbe(kbe 基类, "PbFullRequestModel" 同串,
+        // URL c/f/pb/page?cmd=309751, convert 位于 mbe$a), 一并挂上。
         // 混淆类名随版本轮换, 漂移时 hookSafely 留痕、功能降级失效
         private val PB_FULL_CONVERTERS = arrayOf(
-            "com.baidu.tieba.k6e\$a", "com.baidu.tieba.nvd\$a", "com.baidu.tieba.lud\$a"
+            "com.baidu.tieba.lbe\$a", "com.baidu.tieba.k6e\$a", "com.baidu.tieba.nvd\$a",
+            "com.baidu.tieba.lud\$a"
         )
         private val PB_PAGE_CONVERTERS = arrayOf(
-            "com.baidu.tieba.l6e\$a", "com.baidu.tieba.ovd\$a", "com.baidu.tieba.mud\$a"
+            "com.baidu.tieba.mbe\$a", "com.baidu.tieba.l6e\$a", "com.baidu.tieba.ovd\$a",
+            "com.baidu.tieba.mud\$a"
         )
 
         // 旧管道腿(22.14+ 仅承载少量流量, 兼容 12.x~22.13 老宿主全版本主链路):

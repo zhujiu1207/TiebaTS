@@ -16,7 +16,12 @@ import java.lang.reflect.Method
  * 持有者 zi9→yj9(无参 Map a() 同构); 22.15.5.0 轮换: vu9→s4a
  * (abstract implements l5a<T>, c() 返回 qt9, 字段布局逐字同构, TemplateAdapter
  * 的 instanceof+setTag(f()) 消费点同位), 持有者 yj9→qt9(Map a 字段,
- * a() 返回 Map 同构)。22.13 的 mr9/rg9/zh9 与 22.14 的 lt9/mr9/qi9/rg9 均是
+ * a() 返回 Map 同构)。23.0.0.2 轮换: s4a→m6a(abstract implements f7a<T>,
+ * c() 返回 kv9, 方法布局逐字同构, 仅泛型接口名随 l5a→f7a 同代轮换),
+ * 持有者 qt9→kv9(final class, Map a 字段 + a() 返回 Map 同构);
+ * 22.15.5.0 的 s4a 在 23.0.0.2 已同名异义为 sug 点击工具类(无 Map 型 f()),
+ * qt9 同名异义为 RecForum 视图类(a() 返回 gu9 非 Map), 返回类型校验自动排除。
+ * 22.13 的 mr9/rg9/zh9 与 22.14 的 lt9/mr9/qi9/rg9 均是
  * 同名异义类, 22.15 的 wt9 是 boolean a(String) 工具类、qi9/zi9/us9 已移除,
  * 22.15.5.0 的 yj9 已移除、qi9 同名异义为视图基类(无参 a() 返回 h 非 Map),
  * 靠返回类型校验自动排除。
@@ -25,11 +30,13 @@ import java.lang.reflect.Method
 object CardParamsApi : XposedContext() {
 
     private val PARAM_CANDIDATES = arrayOf(
-        "com.baidu.tieba.s4a", "com.baidu.tieba.vu9", "com.baidu.tieba.wt9",
-        "com.baidu.tieba.lt9", "com.baidu.tieba.us9", "com.baidu.tieba.mr9"
+        "com.baidu.tieba.m6a", "com.baidu.tieba.s4a", "com.baidu.tieba.vu9",
+        "com.baidu.tieba.wt9", "com.baidu.tieba.lt9", "com.baidu.tieba.us9",
+        "com.baidu.tieba.mr9"
     )
     private val HOLDER_CANDIDATES = arrayOf(
-        "com.baidu.tieba.qt9", "com.baidu.tieba.yj9", "com.baidu.tieba.qi9",
+        "com.baidu.tieba.kv9", "com.baidu.tieba.qt9", "com.baidu.tieba.yj9",
+        "com.baidu.tieba.qi9",
         "com.baidu.tieba.zh9",
         "com.baidu.tieba.rg9",
         // zi9 只能垫底: 22.11 宿主的同名 zi9 是卡片处理器注册表(静态 HashMap<String,nl9>,

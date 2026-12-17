@@ -11,7 +11,9 @@ import java.lang.reflect.Modifier
  * 22.12 为 nt9, 22.13.1.1 为 eu9, 22.14.1.0 为 pu9, 22.15.1.1 起为
  * ov9(方法布局同构, b()/d() 不变, 全量约 7900 实现类同代),
  * 22.15.5.0 起为 l5a(58 实现类与 22.15.1.1 的 ov9 数量一致, b():String
- * d():T 泛型接口, 稳定名实现 CardHeadUiState/CardScoreMountUiState 两代同在);
+ * d():T 泛型接口, 稳定名实现 CardHeadUiState/CardScoreMountUiState 两代同在),
+ * 23.0.0.2 起为 f7a(零参 b():String + d():T 形状逐字一致, 稳定名实现
+ * CardHeadUiState 的 implements 声明已从 l5a 轮换为 f7a);
  * 其余候选是同名异义类/旧名(如 22.12 的 eu9 是三参
  * a(View,nt9,int) 点击绑定器、fs9 是 void a(Map) 接口、22.14 的 eu9
  * 是 setOnTemplateClickListener 接口、22.15 的 pu9 是 ViewOutlineProvider
@@ -24,8 +26,9 @@ import java.lang.reflect.Modifier
 object Fs9Api : XposedContext() {
 
     private val INTERFACE_CANDIDATES = arrayOf(
-        "com.baidu.tieba.l5a", "com.baidu.tieba.ov9", "com.baidu.tieba.pu9",
-        "com.baidu.tieba.eu9", "com.baidu.tieba.nt9", "com.baidu.tieba.fs9"
+        "com.baidu.tieba.f7a", "com.baidu.tieba.l5a", "com.baidu.tieba.ov9",
+        "com.baidu.tieba.pu9", "com.baidu.tieba.eu9", "com.baidu.tieba.nt9",
+        "com.baidu.tieba.fs9"
     )
 
     @Volatile

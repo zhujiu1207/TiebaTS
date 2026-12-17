@@ -46,7 +46,12 @@ import kotlin.concurrent.thread
 // c(List)/i() 返回 List<jadx 层 i() 体未反编译, 但 dex 层方法表含 i, 反射签名
 // 可取>), 条目轮换为 iq6(字段布局同旧 fq6:
 // int a/String b/String c/.../int i, 被 NewHomeTabBarLayout/NewScrollFragment-
-// Adapter 引用); 注意 22.13 的 t1b 是同名异义类
+// Adapter 引用); 23.0.0.2 起数据源轮换为 rhb(方法布局与 oeb 同构,
+// a/b/c/d/e/f/g/h/i/j/k 与 oeb 逐一同构, i() 返回 List<qq6>, jadx 层 i() 体
+// 反编译失败但反射签名可取), 条目轮换为 qq6(字段布局同旧 iq6:
+// int a/String b/String c/.../int i, i(JSONObject) 逐字段解析同构);
+// 22.15.5.0 的 oeb 在 23.0.0.2 已同名异义为首页卡片适配器, 无 List 型 i(),
+// iq6 同名异义字段布局不符, 均被形状校验自动排除;
 // (顶栏背景配置, 无 i() 返回 List), 22.14 的 q1b 是同名异义页面类
 // (extends es<a1b>, 无 i() 返回 List), 22.15 的 h3b 是同名异义接口、
 // mp6 是 scheme 白名单工具类, 22.15.5.0 的 i4b 是同名异义 Service tab 管理
@@ -153,8 +158,9 @@ class HomeTopTab : XposedContext(), IHooker {
     // (22.13 的 t1b 同名类、22.15 的 h3b 同名接口即因此被排除)
     private fun resolveTabListSource(): String {
         for (name in listOf(
-            "com.baidu.tieba.oeb", "com.baidu.tieba.i4b", "com.baidu.tieba.h3b",
-            "com.baidu.tieba.q1b", "com.baidu.tieba.t1b", "com.baidu.tieba.j0b"
+            "com.baidu.tieba.rhb", "com.baidu.tieba.oeb", "com.baidu.tieba.i4b",
+            "com.baidu.tieba.h3b", "com.baidu.tieba.q1b", "com.baidu.tieba.t1b",
+            "com.baidu.tieba.j0b"
         )) {
             val clazz = runCatching { findClass(name) }.getOrNull() ?: continue
             val returnsList = clazz.declaredMethods.any { method ->
@@ -175,7 +181,9 @@ class HomeTopTab : XposedContext(), IHooker {
     //  与 22.13 的 lp6 同代对应; 22.15 的条目为 fq6, 与 22.14 的 mp6 同代对应,
     //  22.15 的 mp6 已同名异义为 scheme 白名单工具类, 字段布局不符自动跳过;
     //  22.15.5.0 的条目为 iq6, 与 22.15.1.1 的 fq6 同代对应, 22.15.5.0 的
-    //  fq6 已同名异义为表情组数据类(long a), 布局不符自动跳过)
+    //  fq6 已同名异义为表情组数据类(long a), 布局不符自动跳过;
+    //  23.0.0.2 的条目为 qq6, 与 22.15.5.0 的 iq6 同代对应, 23.0.0.2 的
+    //  iq6 已同名异义, 布局不符自动跳过)
     private fun resolveEntryClass(sourceName: String): String {
         val entryCandidates = when (sourceName) {
             "com.baidu.tieba.t1b" -> listOf("com.baidu.tieba.bp6", "com.baidu.tieba.uo6")
@@ -183,6 +191,7 @@ class HomeTopTab : XposedContext(), IHooker {
             "com.baidu.tieba.h3b" -> listOf("com.baidu.tieba.mp6", "com.baidu.tieba.lp6", "com.baidu.tieba.bp6")
             "com.baidu.tieba.i4b" -> listOf("com.baidu.tieba.fq6", "com.baidu.tieba.mp6", "com.baidu.tieba.lp6")
             "com.baidu.tieba.oeb" -> listOf("com.baidu.tieba.iq6", "com.baidu.tieba.fq6", "com.baidu.tieba.mp6", "com.baidu.tieba.lp6")
+            "com.baidu.tieba.rhb" -> listOf("com.baidu.tieba.qq6", "com.baidu.tieba.iq6", "com.baidu.tieba.fq6", "com.baidu.tieba.mp6", "com.baidu.tieba.lp6")
             else -> listOf("com.baidu.tieba.uo6", "com.baidu.tieba.bp6")
         }
         for (name in entryCandidates) {
@@ -241,7 +250,7 @@ class HomeTopTab : XposedContext(), IHooker {
         tabs.add(if (anchor >= 0) anchor + 1 else 0, follow)
     }
 
-    private var mEntryClass: String = "com.baidu.tieba.iq6"
+    private var mEntryClass: String = "com.baidu.tieba.qq6"
 
     companion object {
         // Tab 操作首次失败日志标志: 数据源读取回调高频触发, 逐次落盘会刷屏

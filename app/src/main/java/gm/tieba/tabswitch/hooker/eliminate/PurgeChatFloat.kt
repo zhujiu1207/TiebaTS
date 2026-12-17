@@ -74,12 +74,18 @@ class PurgeChatFloat : XposedContext(), IHooker {
     // (与 22.12 的 ls6 同构, i(TopNotifyData, ir8.e)→hs6), 22.14.1.0 轮换为
     // ws6(与 22.13 的 vs6 同构, i(TopNotifyData, jr8.e)→is6), 22.15.1.1 轮换为
     // pt6(与 22.14 的 ws6 同构, i(TopNotifyData, is8.e)→bt6), 22.15.5.0 轮换为
-    // v17(方法布局同构 len=12806, i(TopNotifyData, s19.e)→h17——与 pt6 的差异仅辅助类型名轮换 bt6→h17/is8→s19);
+    // v17(方法布局同构 len=12806, i(TopNotifyData, s19.e)→h17——与 pt6 的差异仅辅助类型名轮换 bt6→h17/is8→s19),
+    // 23.0.0.2 轮换为 o27(与 v17 字符总数一致 12806, i(TopNotifyData, i39.e)→a27
+    // ——与 v17 的差异仅辅助类型名轮换 h17→a27/s19→i39; o27 中两参且首参
+    // TopNotifyData 的方法唯一, 其余 TopNotifyData 方法全部单参, 形状校验成立;
+    // 22.15.5.0 的 v17 在 23.0.0.2 已同名异义为 JSON 工具类, 丢失
+    // i(TopNotifyData,...) 形状自动跳过);
     // 排在后面的旧名形状校验不通过自动跳过, 仅多一条启动 diag
     private fun hookTopNotifyFactory(): Boolean {
         for (factoryName in listOf(
-            "com.baidu.tieba.v17", "com.baidu.tieba.pt6", "com.baidu.tieba.ws6",
-            "com.baidu.tieba.vs6", "com.baidu.tieba.ls6", "com.baidu.tieba.es6"
+            "com.baidu.tieba.o27", "com.baidu.tieba.v17", "com.baidu.tieba.pt6",
+            "com.baidu.tieba.ws6", "com.baidu.tieba.vs6", "com.baidu.tieba.ls6",
+            "com.baidu.tieba.es6"
         )) {
             val hooked = try {
                 val factoryClass = findClass(factoryName)

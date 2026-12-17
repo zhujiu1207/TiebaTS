@@ -57,13 +57,15 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
         if (retailStoreDelegateClass == null && getBoolean("retail_store") &&
             DeobfuscationHelper.isTbSatisfyVersionRequirement("22.12.0.0")
         ) {
-            // 仅规则未命中时兜底。22.14=zse、22.15.1.1=lue、22.15.5.0=k6f
-            // 均继承 FragmentDelegate，无参 createFragmentTabStructure 创建小卖部页(type=5)。
+            // 仅规则未命中时兜底。22.14=zse、22.15.1.1=lue、22.15.5.0=k6f、
+            // 23.0.0.2=xbf 均继承 FragmentDelegate，无参 createFragmentTabStructure
+            // 创建小卖部页(type=5)。
             runCatching {
                 val delegate = findClass("com.baidu.tbadk.mainTab.FragmentDelegate")
                 val structure = findClass("com.baidu.tbadk.mainTab.FragmentTabStructure")
                 val fallback = listOf(
-                    "com.baidu.tieba.k6f", "com.baidu.tieba.lue",
+                    "com.baidu.tieba.xbf", "com.baidu.tieba.k6f",
+                    "com.baidu.tieba.lue",
                     "com.baidu.tieba.zse", "com.baidu.tieba.sqe",
                     "com.baidu.tieba.loe"
                 ).firstOrNull { name ->
@@ -76,7 +78,7 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                 if (fallback != null) {
                     retailStoreDelegateClass = fallback
                 } else {
-                    logBoth("FragmentTab: 22.12+ 小卖部兜底类 k6f/lue/zse/sqe/loe 形态漂移, 放弃绑定")
+                    logBoth("FragmentTab: 22.12+ 小卖部兜底类 xbf/k6f/lue/zse/sqe/loe 形态漂移, 放弃绑定")
                 }
             }.onFailure {
                 logBoth("FragmentTab: 22.12+ 小卖部兜底类不存在 -- ${it.javaClass.simpleName}")
@@ -185,15 +187,56 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                     } == true
                 }
 
-                // 22.12 起底部中央发帖"+"回归: 由该控制器的 z() 独立创建可点击槽位
-                // 指示器并设置中央蓝"+"图(2131233513)/动态图标, 不经过上面的
-                // delegate 列表, 按类名移除挡不住它。22.12.1.0 实测 z() 的唯一调用点
-                // 是上面被 hook 的 L()(L 内 retailStorePage()==false 分支), 在 L 返回前
-                // 同步执行, 短路 z() 可同时去掉"+"图标与可点击空槽, 点击区域随之消失;
+                // 22.12 起底部中央发帖"+"回归: 由该控制器的槽位创建方法独立创建可点击
+                // 槽位指示器并设置中央蓝"+"图(2131233513)/动态图标, 不经过上面的
+                // delegate 列表, 按类名移除挡不住它。22.12.1.0 实测该方法(z)的唯一
+                // 调用点是上面被 hook 的列表重建方法(L), L 内 retailStorePage()==false
+                // 分支, 在 L 返回前同步执行, 短路后点击区域随之消失;
                 // L 之后的异步路径(K(), 动态图标消息/会员横幅消息回调)只会重显 h/i,
-                // 不会重建槽位, z() 短路后无需再兜。"z"为混淆名, 仅限 22.12+ 应用并
+                // 不会重建槽位, 短路后无需再兜。"z"为混淆名, 仅限 22.12+ 应用并
                 // runCatching 隔离, 失败静默不影响其它功能;
-                // 顶栏"+"的隐藏仍走 TripleSlotFlexLayout 路径
+                // 顶栏"+"的隐藏仍走 TripleSlotFlexLayout 路径。
+                // 方法名两钩点(槽位创建+选中态补设)随版本混淆轮换(2026-12-17 上机
+                // 日志实锤 + 23002 反编译): 22.12~22.15.5.0 = z/D, 23.0.0.2 = E/J
+                // (规则类 npf→owf, owf.E:1492 体内 new i(this,this.b)+
+                // getFragmentTabWidget().g(iVar,2) 与 npf.z:2031 逐字同构;
+                // owf.J:1634 与 npf.D:1401 签名逐字同构; owf 中 z 已只剩 boolean 字段、
+                // D 无同签名方法, 形状探测自动落在 E/J)。按类形状取表而非版本号:
+                // 类内存在 D(FragmentDelegate,FragmentTabStructure,TbFragmentTabIndicator)
+                // 三参方法即旧代(D/z), 否则新代(J/E)——本版宿主热更也不会再漂。
+                // 代际判定提升到两个 runCatching 块共享的 forEach 作用域:
+                // 槽位短路块(write_thread)与选中态补设块各自独立隔离,
+                // 判定只做一次, 两钩点永远同代
+                val structureClass = runCatching {
+                    findClass("com.baidu.tbadk.mainTab.FragmentTabStructure")
+                }.getOrNull()
+                val indicatorClass = runCatching {
+                    findClass("com.baidu.tbadk.mainTab.TbFragmentTabIndicator")
+                }.getOrNull()
+                val delegateClass = runCatching {
+                    findClass("com.baidu.tbadk.mainTab.FragmentDelegate")
+                }.getOrNull()
+                // 任一签名类缺失(理论上不可能, 均为未混淆稳定类)时按旧代处理:
+                // 旧代探测失败仅损失槽位短路/选中态补设两点, 与此前行为一致
+                val perTabMethodName = if (structureClass != null && indicatorClass != null &&
+                    delegateClass != null
+                ) {
+                    val controllerClass = runCatching {
+                        XposedHelpers.findClass(clazz, sClassLoader)
+                    }.getOrNull()
+                    if (controllerClass != null && controllerClass.declaredMethods.any { m ->
+                        m.name == "D" && m.parameterTypes.size == 3 &&
+                            m.parameterTypes[0] == delegateClass &&
+                            m.parameterTypes[1] == structureClass &&
+                            m.parameterTypes[2] == indicatorClass
+                    }) {
+                        "D"
+                    } else {
+                        "J"
+                    }
+                } else {
+                    "D"
+                }
                 if (getBoolean("write_thread") && DeobfuscationHelper.isTbSatisfyVersionRequirement("22.12.0.0")) {
                     runCatching {
                         val controller = XposedHelpers.findClass(clazz, sClassLoader)
@@ -206,11 +249,12 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                             fields["i"]?.type?.name == "com.baidu.tbadk.widget.TbImageView" &&
                             fields["j"]?.type?.name == "android.widget.FrameLayout"
 
-                        // 1) z() 短路: 该方法独立创建可点击槽位指示器并设置蓝"+"图/动态图标,
-                        //    22.12.1.0 中唯一调用点是上面被 hook 的 L(), 短路后点击区域随之消失
+                        // 1) 槽位创建方法短路(22.12~22.15.5.0=z, 23.0.0.2=E): 独立创建
+                        //    可点击槽位指示器并设置蓝"+"图/动态图标, 短路后点击区域消失
+                        val slotCreateMethodName = if (perTabMethodName == "D") "z" else "E"
                         val zMethod = if (hasLottieField) {
                             controller.declaredMethods.firstOrNull { zMethod ->
-                                zMethod.name == "z" && zMethod.parameterTypes.isEmpty() &&
+                                zMethod.name == slotCreateMethodName && zMethod.parameterTypes.isEmpty() &&
                                     // 限定 void: 混淆名可能被带返回值的方法占用, 对基本类型
                                     // 返回 setResult(null) 会在宿主调用点拆箱崩溃且无法兜底
                                     zMethod.returnType == Void.TYPE
@@ -250,11 +294,12 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                     }.onFailure { logBoth("FragmentTab: 底栏发帖+短路注册失败 -- $it") }
                 }
 
-                // 隐藏首页后的选中态补设(消费 mPendingHomeSelectedFix): hook D() after,
-                // 每次 D() 执行完(即一个 Tab 的 indicator 已初始化)时, 若本次底栏重建
+                // 隐藏首页后的选中态补设(消费 mPendingHomeSelectedFix): hook 逐 Tab 初始化
+                // 方法(22.12~22.15.5.0=D, 23.0.0.2=J, 代际判定见上方槽位短路注释) after,
+                // 每次该方法执行完(即一个 Tab 的 indicator 已初始化)时, 若本次底栏重建
                 // 移除了首页且该 Tab 是首个存活 Tab(原生序进吧 type==1; 首页+进吧同隐时
                 // 为消息 type==3——凡"首个存活的 D()"都缺选中态, 不限于进吧), 按宿主
-                // D() 对 type==2 的行为补 setTabSelected(true)+setStateImage(true)+s 引用。
+                // 对 type==2 的行为补 setTabSelected(true)+setStateImage(true)+s 引用。
                 // s 字段名四版本一致(22.11 m2f:121-122 缺 s——s 是 22.12 引入, 22.11 的
                 // type==2 分支只设 r; 补设 s 前按字段存在性判定, 无 s 的版本跳过引用登记)。
                 // setTabSelected/setStateImage 在 jadx 里因 Titan 拦截层呈现空方法体,
@@ -262,10 +307,14 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                 // 反射调用走运行时真实实现, 与宿主行为完全一致
                 runCatching {
                     val controllerClass = XposedHelpers.findClass(clazz, sClassLoader)
-                    hookAfterMethod(controllerClass, "D",
-                        findClass("com.baidu.tbadk.mainTab.FragmentDelegate"),
-                        findClass("com.baidu.tbadk.mainTab.FragmentTabStructure"),
-                        findClass("com.baidu.tbadk.mainTab.TbFragmentTabIndicator")
+                    // 签名类复用上方代际判定块的局部变量(2026-12-17 审查轮收敛,
+                    // 原先在此重复 findClass 同三个类): 判定非旧代(新代 J)时三类
+                    // 必非空(空类会落入 else 分支按 "D" 处理), 非空断言安全; 旧代
+                    // 且类缺失时 findClass 重试失败会抛错由本 runCatching 隔离
+                    hookAfterMethod(controllerClass, perTabMethodName,
+                        delegateClass ?: findClass("com.baidu.tbadk.mainTab.FragmentDelegate"),
+                        structureClass ?: findClass("com.baidu.tbadk.mainTab.FragmentTabStructure"),
+                        indicatorClass ?: findClass("com.baidu.tbadk.mainTab.TbFragmentTabIndicator")
                     ) { param ->
                         if (!mPendingHomeSelectedFix) {
                             return@hookAfterMethod
@@ -436,7 +485,8 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                             hookBeforeMethod(g0Method) { _ ->
                                 runCatching {
                                     val memoryClass = listOf(
-                                        "com.baidu.tieba.mzb", "com.baidu.tieba.gpb",
+                                        "com.baidu.tieba.q2c", "com.baidu.tieba.mzb",
+                                        "com.baidu.tieba.gpb",
                                         "com.baidu.tieba.fob",
                                         "com.baidu.tieba.nmb", "com.baidu.tieba.rmb",
                                         "com.baidu.tieba.glb"

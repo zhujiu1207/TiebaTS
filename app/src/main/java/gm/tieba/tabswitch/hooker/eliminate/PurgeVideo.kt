@@ -93,16 +93,26 @@ class PurgeVideo : XposedContext(), IHooker, Obfuscated {
             // (类存在但构造签名不符时继续下一个), 全部失败时静默放弃(兜底链前置的
             // CardVideoView 钩子仍在)。
             // CardViewHolder 泛型化为 <T extends 卡片视图基类>, 构造器擦除参数=该
-            // 版本的泛型上界类(六版本实证 CardViewHolder.java:13):
+            // 版本的泛型上界类(七版本实证 CardViewHolder.java:13):
             // 22.11=pj8 / 22.12=yk8 / 22.13=nl8 / 22.14=ol8 / 22.15.1.1=nm8 /
             // 22.15.5.0=uv8(public abstract class uv8<T extends BaseCardInfo>,
-            // classes12.dex; 视频卡数据类上界 yv8 extends uv8<cx8>)。
-            // 22.15.5.0 起候选必须前置 uv8: nm8 在该版已同名异义为下载策略类
-            // (final class nm8 extends km8), 旧 candidate 经形状校验自动落空。
-            // yv8 为视频 holder 实际泛型上界(HomePageCardVideoViewHolder.java:14),
-            // 构造器经擦除后接受 yv8/uv8 两种实参声明, 前置可覆盖类被显式泛型化
-            // 的宿主变体
+            // classes12.dex; 视频卡数据类上界 yv8 extends uv8<cx8>) /
+            // 23.0.0.2=lx8(public abstract class lx8<T extends BaseCardInfo>
+            // 与 uv8 逐字同构 5407 字节; 视频卡数据类上界 px8 extends lx8<ty8>,
+            // HomePageCardVideoViewHolder.java:14 <T extends px8>; 22.15.5.0 的
+            // uv8/yv8 在本版 ABSENT)。
+            // 22.15.5.0 起候选必须前置当版新名: nm8 在 22.15.5.0 已同名异义为
+            // 下载策略类(final class nm8 extends km8), 旧 candidate
+            // 经形状校验自动落空。yv8/px8 为视频 holder 实际泛型上界
+            // (HomePageCardVideoViewHolder.java:14), 构造器经擦除后接受
+            // px8/lx8(yv8/uv8) 实参声明, 前置可覆盖类被显式泛型化的宿主变体。
+            // 注意 lx8 在 22.15.5.0 是 uv8 的具体子类(extends uv8<kx8>), 而该版
+            // CardViewHolder 构造器擦除参数=uv8——精确类型匹配命不中 lx8, 该
+            // 候选在 22.15.5.0 落空到 uv8(行为不变); 23.0.0.2 的擦除参数恰为
+            // lx8 才是命中版(2026-12-17 审查轮回核纠正, 此前"可提前命中"注释
+            // 断言失实)
             for (name in listOf(
+                "com.baidu.tieba.lx8", "com.baidu.tieba.px8",
                 "com.baidu.tieba.uv8", "com.baidu.tieba.yv8",
                 "com.baidu.tieba.nm8", "com.baidu.tieba.rm8",
                 "com.baidu.tieba.ol8", "com.baidu.tieba.nl8",

@@ -40,11 +40,18 @@ internal const val LOTTERY_GROUP_ASSISTANT_PORTRAIT_HASH = "tb.1.d7085e15."
 // 22.15.5.0 恢复为 ag7(与 22.14 w57 逐字同构 interface: static a() 返回
 // bg7(getInstance()) 包装 + 8 参 i(Context,long,long,int,boolean,boolean,il6,og7)
 // 拉历史 + 4 参 p(Context,long,ChatMsg,rg7) 发送; ServiceReference "AlaLiveSdk"
-// IMSDKService 同串)。
+// IMSDKService 同串) /
+// 23.0.0.2 轮换为 fh7(与 ag7 方法序列逐字对齐: static a() 返回
+// gh7(getInstance()) 包装 + 8 参 i(Context,long,long,int,boolean,boolean,rl6,th7)
+// 拉历史 + 4 参 p(Context,long,ChatMsg,wh7) 发送; ServiceReference "AlaLiveSdk"
+// IMSDKService 同串; 辅助类型 il6/og7/bg7→rl6/th7/gh7 同代轮换)。
+// 22.15.5.0 的 ag7 在 23.0.0.2 已同名异义为 HomePageTmpBridge 服务工厂
+// (createService, 无 static a() 返回自身包装), 形状过滤自动排除。
 // (i(Context,long,…,回调接口) 8 参过滤器即插即用, 新名在前)
 internal val LOTTERY_FETCH_WRAPPERS = listOf(
-    "com.baidu.tieba.ag7", "com.baidu.tieba.w57", "com.baidu.tieba.v57",
-    "com.baidu.tieba.k57", "com.baidu.tieba.cn6", "com.baidu.tieba.f96"
+    "com.baidu.tieba.fh7", "com.baidu.tieba.ag7", "com.baidu.tieba.w57",
+    "com.baidu.tieba.v57", "com.baidu.tieba.k57", "com.baidu.tieba.cn6",
+    "com.baidu.tieba.f96"
 )
 internal const val LOTTERY_FETCH_MESSAGE_COUNT = 60
 internal const val LOTTERY_FETCH_LATCH_MILLIS = 3_000L

@@ -250,11 +250,14 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
     // 行内嵌套可点击 View 会与整行 OnClickListener 竞争触摸: 内层 View 自身
     // 的点击监听优先消费, 恰好实现"点文字触发入口、点行内其它区域不误触"
     // (扩展功能行等带 press 反馈触摸监听的行不冲突: 行监听只改背景色不消费事件)
-    private fun addInlineRowButton(activity: Activity, row: ViewGroup, text: String, onClick: () -> Unit) {
-        try {
+    // 返回值: 行内按钮 TextView 引用(点击回调里直接改 text 即可刷新文案),
+    // 构建失败返回 null——调用方无需再按文本前缀遍历反查(反查范式 2026-12-17
+    // 审查轮废除: 引用在创建处即可交出, 无需 diff 注释里"难以反查"的绕路)
+    private fun addInlineRowButton(activity: Activity, row: ViewGroup, text: String, onClick: () -> Unit): android.widget.TextView? {
+        return try {
             // 行 LinearLayout 的首个 child = weight=1 标题区(文本变化时宽度自适应)
-            if (row.childCount < 1) return
-            val titleArea = row.getChildAt(0) as? ViewGroup ?: return
+            if (row.childCount < 1) return null
+            val titleArea = row.getChildAt(0) as? ViewGroup ?: return null
             // 色名兜底: CAM_X0302(#4070FF)=宿主标准主题蓝, 深色模式经皮肤系统
             // 自动切换; 此前 CAM_X0195 宿主资源表不存在(NotFoundException 被外层
             // catch 吞掉导致按钮整体消失), CAM_X0108 实际是灰(#8f8e94)。
@@ -282,11 +285,18 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             // 追加到标题区末尾(标题 TextView 与隐藏 ImageView 之后):
             // weight=1 吸收标题与箭头之间的全部剩余宽度
             titleArea.addView(inlineButton)
+            inlineButton
         } catch (tr: Throwable) {
             // 入口构建失败只损失该入口, 不影响设置页其余内容
             Logger.log("行内入口[$text]构建失败: $tr")
+            null
         }
     }
+
+    // 行内按钮文案: 反映 origin_src_only_wifi 当前值(2026-12-17 审查轮收敛,
+    // 与按钮构建共用此处单一来源)
+    private fun wifiGateLabel(): String =
+        "WiFi下生效：" + if (getBoolean("origin_src_only_wifi")) "开" else "关"
 
     // 调起系统文件管理器的目录选择器(SAF), 结果在 onActivityResult hook 中回调
     private fun launchLogDirPicker(activity: Activity, onPicked: (String) -> Unit) {
@@ -879,16 +889,26 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
 
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏小红点", "red_tip", SwitchButtonHolder.TYPE_SWITCH))
 
-        val originSrcOnlyWifiButton = SwitchButtonHolder(activity, "自动查看原图仅WiFi下生效", "origin_src_only_wifi", SwitchButtonHolder.TYPE_SWITCH)
+        // 自动查看原图: 主开关与"WiFi下生效"合并为一行, WiFi 限定经行内文字
+        // 按钮切换(形态同帖子收藏快照行的"导出/恢复")——两行拆分挤占设置页
+        // 空间且子开关独立成行易被误当独立功能; 偏好键 origin_src_only_wifi
+        // 保持不变, 旧用户已存的 WiFi 限定状态无损延续。行内按钮文案实时反映
+        // 当前状态(开/关), 点击即切换; 主开关关闭时整行隐藏(开关随行消失),
+        // 无需单独控制行内按钮可见性
         val originSrcButton = SwitchButtonHolder(activity, "自动查看原图", "origin_src", SwitchButtonHolder.TYPE_SWITCH)
-        originSrcButton.setOnButtonClickListener { _ ->
-            originSrcButton.turnSafely()
-            originSrcOnlyWifiButton.switchButton.visibility = if (getBoolean("origin_src")) View.VISIBLE else View.GONE
-        }
-        originSrcOnlyWifiButton.switchButton.visibility = if (getBoolean("origin_src")) View.VISIBLE else View.GONE
-
         preferenceLayout.addView(originSrcButton)
-        preferenceLayout.addView(originSrcOnlyWifiButton)
+        // 行内"WiFi下生效"按钮: 引用由返回值直取(2026-12-17 审查轮收敛, 不再
+        // 按文本前缀遍历反查), 点击切换偏好后直接改文案。按钮引用在 lambda
+        // 之后才能赋值, 先声明可空局部再回填(Array<TextView?> 单元素即可变
+        // 持有; lambda 构建失败时为 null, 点击回调本就不会被触发)
+        // 降级语义闭环: addInlineRowButton 返回 null 意味着按钮未创建, onClick
+        // 自然不可达, wifiGateRef[0]?.text 空安全调用无实际失效路径
+        val wifiGateRef = arrayOfNulls<android.widget.TextView>(1)
+        val wifiGateButton = addInlineRowButton(activity, originSrcButton.switchButton, wifiGateLabel()) {
+            putBoolean("origin_src_only_wifi", !getBoolean("origin_src_only_wifi"))
+            wifiGateRef[0]?.text = wifiGateLabel()
+        }
+        wifiGateRef[0] = wifiGateButton
 
         // 帖子收藏快照: 收藏成功时自动保存该帖首屏快照, 取消收藏自动删除对应
         // 快照(快照始终跟随收藏状态)。开启直接生效(无配置弹窗); 关闭仅停止
