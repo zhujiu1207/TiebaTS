@@ -62,13 +62,34 @@ class PurgeVideo : XposedContext(), IHooker, Obfuscated {
         }
 
         // 显示层兜底: 视频帖卡片组件(CardVideoView)挂载时隐藏整个列表项,
-        // 卸载时恢复, 防止ViewHolder复用导致普通帖被误隐藏
+        // 卸载时恢复, 防止ViewHolder复用导致普通帖被误隐藏。
+        // 隐藏必须同时归零高度: RecyclerView 的测量/布局链不检查子项 visibility,
+        // 只 GONE 时条目仍按原尺寸占位、仅不绘制——数据层漏拦的视频卡落到此兜底
+        // 后留下"高度固定、随滚动移动"的整卡空白(2026-12-17 用户反馈: 推荐流
+        // 卡片间半屏空槽)。GONE(不绘制) + height=0(不占位) 合起来才是视觉消失;
+        // 原高度记入 WeakHashMap, detach 恢复时取回, 跨 holder 复用不串
         try {
             val videoViewClass = findClass("com.baidu.tieba.feed.component.CardVideoView")
             hookAfterMethod(videoViewClass, "onAttachedToWindow") { param ->
                 val v = param.thisObject as android.view.View
                 if (v.visibility == android.view.View.VISIBLE) {
-                    recyclerViewItemRoot(v)?.visibility = android.view.View.GONE
+                    // 兜底触发=数据层漏拦(键表/载荷探测没接住的卡才会走到绑定层),
+                    // 每进程限一条防滚动重挂刷屏; 卡型归档进 VIDEO_TEMPLATE_KEYS
+                    // 后数据层接住, 本兜底退回纯保险
+                    if (sFallbackLogged.compareAndSet(false, true)) {
+                        logBoth("PurgeVideo: 视频卡显示层兜底触发(数据层漏拦, 卡型未入过滤键表)")
+                    }
+                    recyclerViewItemRoot(v)?.let { root ->
+                        if (!sZeroedRootHeights.containsKey(root)) {
+                            sZeroedRootHeights[root] = root.layoutParams?.height
+                                ?: android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                        }
+                        root.visibility = android.view.View.GONE
+                        root.layoutParams?.let { lp ->
+                            lp.height = 0
+                            root.layoutParams = lp
+                        }
+                    }
                 }
             }
             hookAfterMethod(videoViewClass, "onDetachedFromWindow") { param ->
@@ -76,6 +97,12 @@ class PurgeVideo : XposedContext(), IHooker, Obfuscated {
                 recyclerViewItemRoot(v)?.let { root ->
                     if (root.visibility != android.view.View.VISIBLE) {
                         root.visibility = android.view.View.VISIBLE
+                        sZeroedRootHeights.remove(root)?.let { restored ->
+                            root.layoutParams?.let { lp ->
+                                lp.height = restored
+                                root.layoutParams = lp
+                            }
+                        }
                     }
                 }
             }
@@ -122,8 +149,23 @@ class PurgeVideo : XposedContext(), IHooker, Obfuscated {
                 val hooked = runCatching {
                     hookAfterConstructor(cardViewHolderClass, paramClass) { param ->
                         if (videoHolderClass.isInstance(param.thisObject)) {
+                            // 构造期 GONE 是无恢复的(该 ViewHolder 只复用于视频贴);
+                            // 高度同样必须归零, 否则空槽同显示层兜底(见 attach 兜底注释)。
+                            // itemView 的 LayoutParams 在构造时尚未挂到 RecyclerView,
+                            // 高度记入零化表, 挂载后由 attach 兜底取原值——构造 GONE
+                            // 的条目 attach 时 visibility 已非 VISIBLE, 不会重入零化段,
+                            // 需在此单独零化; 原高度仍入 WeakHashMap 供 detach 还原
                             (XposedHelpers.getObjectField(param.thisObject, "itemView") as? android.view.View)
-                                ?.visibility = android.view.View.GONE
+                                ?.let { itemView ->
+                                    itemView.visibility = android.view.View.GONE
+                                    itemView.layoutParams?.let { lp ->
+                                        if (!sZeroedRootHeights.containsKey(itemView)) {
+                                            sZeroedRootHeights[itemView] = lp.height
+                                        }
+                                        lp.height = 0
+                                        itemView.layoutParams = lp
+                                    }
+                                }
                         }
                     }
                     true
@@ -152,6 +194,14 @@ class PurgeVideo : XposedContext(), IHooker, Obfuscated {
     private val sRecyclerViewClass by lazy {
         runCatching { findClass("androidx.recyclerview.widget.RecyclerView") }.getOrNull()
     }
+
+    // 显示层兜底零化高度的原值表: attach 零化时记录, detach 还原时取回。
+    // WeakHashMap 键随列表项回收, 不钉住视图; 回调均在主线程, 无并发问题。
+    // 只存被本兜底零化过的 root, 不与宿主普通视图交叉
+    private val sZeroedRootHeights = java.util.WeakHashMap<android.view.View, Int>()
+
+    // 兜底触发留痕去重: 每进程一条(2026-12-17 用户反馈空槽排查引入)
+    private val sFallbackLogged = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // 沿父链找到 RecyclerView 的直接子项(即列表项根视图)
     private fun recyclerViewItemRoot(view: android.view.View): android.view.View? {

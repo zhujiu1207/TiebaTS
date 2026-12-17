@@ -56,6 +56,11 @@ class Purge : XposedContext(), IHooker, Obfuscated {
     // 首页插屏广告控制器类去重(hook() 单线程调用一次, 无需并发容器)
     private val insertAdHookedClasses = HashSet<String>()
 
+    // 首页直播卡零化高度的原值表(2026-12-17 空槽修复): getView 回调在主线程,
+    // WeakHashMap 键随视图回收, 不钉住。隐藏不归零高度时 RecyclerView 仍按原
+    // 尺寸占位(测量/布局链不检查 visibility), 留"高度固定随滚动"的整卡空槽
+    private val sLiveZeroedHeights = java.util.WeakHashMap<android.view.View, Int>()
+
     // sideway_card 取值方法缓存收敛到 Fs9Api.firstStringMethod(2026-12-07:
     // 与 PurgeAdFeedCards.fallbackKeyMethods 单点化, CHM+哨兵免锁形态;
     // 调用点 551 行 sidewayMethod(feed.javaClass) 同步改写)
@@ -386,7 +391,10 @@ class Purge : XposedContext(), IHooker, Obfuscated {
         // 首页直播推荐卡片：R.layout.card_home_page_ala_live_item_new
         // 注意不能 replace 为 null: 宿主 lf.getView() 拿到 null holder 后在
         // v.getView() 处必然 NPE(休眠崩溃, 一旦直播卡走到创建路径即崩宿主);
-        // 改为放行创建后隐藏 itemView
+        // 改为放行创建后隐藏 itemView。隐藏必须同时归零高度: RecyclerView
+        // 测量/布局链不检查子项 visibility, 只 GONE 时条目仍按原尺寸占位
+        // (2026-12-17 用户反馈推荐流空槽同因, 见 PurgeVideo attach 兜底注释);
+        // 原高度记入 PurgeVideo.sZeroedRootHeights 同款 WeakHashMap(本类独立持表)
         hookSafely("首页直播推荐卡片") {
             findClass("com.baidu.tieba.homepage.personalize.adapter.HomePageAlaLiveThreadAdapter").declaredMethods.filter { method ->
                 method.returnType.toString().endsWith("HomePageAlaLiveThreadViewHolder")
@@ -394,8 +402,16 @@ class Purge : XposedContext(), IHooker, Obfuscated {
                 hookAfterMethod(method) { param ->
                     val holder = param.result ?: return@hookAfterMethod
                     runCatching {
-                        (XposedHelpers.callMethod(holder, "getView") as? android.view.View)
-                            ?.visibility = android.view.View.GONE
+                        (XposedHelpers.callMethod(holder, "getView") as? android.view.View)?.let { v ->
+                            if (v.visibility != android.view.View.GONE) {
+                                v.visibility = android.view.View.GONE
+                                v.layoutParams?.let { lp ->
+                                    sLiveZeroedHeights[v] = lp.height
+                                    lp.height = 0
+                                    v.layoutParams = lp
+                                }
+                            }
+                        }
                     }
                 }
             }
