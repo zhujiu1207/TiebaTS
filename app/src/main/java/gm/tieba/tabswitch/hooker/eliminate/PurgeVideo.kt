@@ -177,7 +177,10 @@ class PurgeVideo : XposedContext(), IHooker, Obfuscated {
     }
 
     // 22.11+: 模板键 → 视频贴判定
-    private val VIDEO_TEMPLATE_KEYS = setOf("video", "video_card", "staggered_video")
+    // 七版 FeedVideoAdComponent 都能装配 video_ad。广告开关通过 PurgeAdKeys.AD_KEYS
+    // 识别当前列表项，首次见键诊断在 isAdKey 判定前执行。视频开关另查合成卡的
+    // 内层键，命中时移除整帖，避免只隐藏视频视图留下空槽。
+    private val VIDEO_TEMPLATE_KEYS = setOf("video", "video_card", "staggered_video", "video_ad")
 
     // 在适配器列表入口处过滤视频模板卡; 返回原列表表示无需修改。
     // 骨架共享于 Fs9Api.filterByCardKeys(原手写主循环已收编):

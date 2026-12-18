@@ -7,7 +7,7 @@ import org.json.JSONObject
 // 屏蔽首页游戏推广贴, 移植自 ForbidAd4TieBa 的"屏蔽游戏/购买推广帖"
 // (custom_post_filter.game_booking):
 // 游戏推广贴判定有两条路径——
-// 1) 模板键 feed_mount_book 直接命中;
+// 1) 独立或内嵌的 feed_mount_book（七版 CardBookMountUiState.b()），不依赖按钮参数;
 // 2) 合成卡载荷内 feed_head 卡含非空 button_name(直接取或存于 game_ext JSON 串内),
 //    命中则整帖移除。
 // feed_head 卡定位与 ForbidAd4TieBa 一致: 内层卡模板键 "feed_head"(卡片键 b());
@@ -23,28 +23,28 @@ class GamePromoPostFilter : XposedContext(), IHooker {
 
     override fun hook() {
         // 列表入口 hook 统一走 FeedListPipeline(单 hook 多阶段链), 此处只注册阶段。
-        // innerList 门控整列表置空(与 Score/BountyPostFilter 口径一致):
-        // 外层入口命中推广键时仅移除条目, 防未知形态把整页清空。
-        // setList 同时被 FeedTemplateAdapter.P/R 转调(外层二跳),
-        // 需 owner 结构判定纠偏, 见 Fs9Api.isOuterFeedAdapter
+        // FeedTemplateAdapter.P/R 也转调 setList，外层只移除命中的帖子。
         FeedListPipeline.register { list, owner, entry ->
-            Fs9Api.filterTemplateList(
-                list, entry == "setList" && !Fs9Api.isOuterFeedAdapter(owner), spec
-            )
+            filterGameFeedList(list, entry == "setList" && !Fs9Api.isOuterFeedAdapter(owner))
         }
     }
 
-    // ForbidAd4TieBa CustomPostFilterMatcher: GAME_BOOKING 模板键与参数键
-    private val GAME_BOOKING_TEMPLATE_KEY = "feed_mount_book"
+    internal fun filterGameFeedList(list: List<*>?, innerList: Boolean): List<*>? =
+        Fs9Api.filterTemplateList(list, innerList, spec)
+
     private val BUTTON_NAME_KEY = "button_name"
     private val GAME_EXT_KEY = "game_ext"
 
     private val spec = Fs9Api.TemplateFilterSpec(
-        dropKeys = setOf(GAME_BOOKING_TEMPLATE_KEY),
+        dropKeys = Fs9Api.BOOKING_KEYS,
+        innerKeys = Fs9Api.BOOKING_KEYS,
         headPredicate = { head -> isGamePromoHead(head) },
-        payloadPredicate = { payload -> Fs9Api.payloadHasHead(payload) { isGamePromoHead(it) } },
+        payloadPredicate = { payload ->
+            Fs9Api.payloadHasHead(payload, Fs9Api.BOOKING_KEYS) { isGamePromoHead(it) }
+        },
         // 原实现对任意非 head/命中键的外层卡都做载荷内 head 探测, 不限于 common_card
         payloadCheckAllOuter = true,
+        flatPosts = true,
     )
 
     // button_name 非空(直接取), 或 game_ext JSON 串内 button_name 非空。

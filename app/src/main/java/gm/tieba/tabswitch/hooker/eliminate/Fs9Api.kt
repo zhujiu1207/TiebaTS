@@ -7,21 +7,11 @@ import java.lang.reflect.Modifier
 
 /**
  * 首页模板卡数据项接口的共享解析, b()=卡片键, d()=载荷。
- * 接口名随宿主版本轮换, 按"同时存在零参 b()/d()"逐候选探测:
- * 22.12 为 nt9, 22.13.1.1 为 eu9, 22.14.1.0 为 pu9, 22.15.1.1 起为
- * ov9(方法布局同构, b()/d() 不变, 全量约 7900 实现类同代),
- * 22.15.5.0 起为 l5a(58 实现类与 22.15.1.1 的 ov9 数量一致, b():String
- * d():T 泛型接口, 稳定名实现 CardHeadUiState/CardScoreMountUiState 两代同在),
- * 23.0.0.2 起为 f7a(零参 b():String + d():T 形状逐字一致, 稳定名实现
- * CardHeadUiState 的 implements 声明已从 l5a 轮换为 f7a);
- * 其余候选是同名异义类/旧名(如 22.12 的 eu9 是三参
- * a(View,nt9,int) 点击绑定器、fs9 是 void a(Map) 接口、22.14 的 eu9
- * 是 setOnTemplateClickListener 接口、22.15 的 pu9 是 ViewOutlineProvider
- * 实现类、22.15 的 nt9 是卡频控类、22.15.5.0 的 ov9 是 void a(String,Map)
- * 接口), 因无零参 b() 或类缺失自动跳过不会误绑。
- * 均失败时置 resolved 停止重试
- * (避免 7 个 PostFilter 在热路径反复构造异常)。
- * b() 必须返回 String: 防止同名异义类(方法重载/语义不同)被绑为卡片键
+ * 22.11 fs9 → 22.12 nt9 → 22.13 eu9 → 22.14 pu9 → 22.15.1.1 ov9 →
+ * 22.15.5.0 l5a → 23.0.0.2 起 f7a。七版留档（截至 23.0.1.0）DEX 均为
+ * 泛型接口，零参 b() 返回 String、d() 擦除为 Object，CardHeadUiState 实现该接口。
+ * 22.12 的 f7a 是另一业务的具体类，b()/d() 均返回 String。误绑后会缓存成功，
+ * 对真实卡片的 invoke 却全部失败，必须在发布两个 Method 前一起校验。
  */
 object Fs9Api : XposedContext() {
 
@@ -132,20 +122,27 @@ object Fs9Api : XposedContext() {
         return resolveLocked()
     }
 
+    internal fun cardMethods(clazz: Class<*>): Pair<Method, Method>? {
+        if (!clazz.isInterface) return null
+        return runCatching {
+            val key = clazz.getMethod("b")
+            val payload = clazz.getMethod("d")
+            if (key.returnType != String::class.java || payload.returnType != Any::class.java ||
+                Modifier.isStatic(key.modifiers) || Modifier.isStatic(payload.modifiers)
+            ) return null
+            key.isAccessible = true
+            payload.isAccessible = true
+            key to payload
+        }.getOrNull()
+    }
+
     @Synchronized
     private fun resolveLocked(): Boolean {
         if (resolved) return keyMethod != null
         return try {
             for (name in INTERFACE_CANDIDATES) {
                 val clazz = runCatching { findClass(name) }.getOrNull() ?: continue
-                val key = runCatching {
-                    clazz.getMethod("b").apply { isAccessible = true }
-                }.getOrNull() ?: continue
-                // b() 必须返回 String: 防止同名异义类(方法重载/语义不同)被绑为卡片键
-                if (key.returnType != String::class.java) continue
-                val payload = runCatching {
-                    clazz.getMethod("d").apply { isAccessible = true }
-                }.getOrNull() ?: continue
+                val (key, payload) = cardMethods(clazz) ?: continue
                 keyMethod = key
                 payloadMethod = payload
                 break
@@ -343,14 +340,22 @@ object Fs9Api : XposedContext() {
 
     // 合成卡载荷内的内层卡是否含 feed_head 且命中谓词(Bounty/GamePromo 同构
     // 实现收编): 经 CardHeadUiState 实例(类名稳定)或内层卡键 feed_head 双路定位
-    fun payloadHasHead(payload: Any, predicate: (Any) -> Boolean): Boolean {
+    fun payloadHasHead(
+        payload: Any,
+        alternativeKeys: Set<String> = emptySet(),
+        predicate: (Any) -> Boolean,
+    ): Boolean {
         val headClass = resolveHeadState()
         for (field in resolveListFields(payload.javaClass)) {
             val inner = runCatching { field.get(payload) as? List<*> }.getOrNull() ?: continue
             for (element in inner) {
                 if (element == null) continue
                 val viaClass = headClass?.isInstance(element) == true
-                if (!viaClass && cardKey(element) != FEED_HEAD_KEY) continue
+                if (!viaClass) {
+                    val key = cardKey(element) ?: continue
+                    if (key in alternativeKeys) return true
+                    if (key != FEED_HEAD_KEY) continue
+                }
                 if (predicate(element)) return true
             }
         }
@@ -379,14 +384,15 @@ object Fs9Api : XposedContext() {
     //   (独立卡直接移除即可, 否则不含合成卡的列表会被误整页清空)
     // - headPredicate: feed_head 载荷(CardHeadUiState)直接判定, 命中标记 innerBlocked
     // - payloadPredicate: 外层合成卡载荷判定, 命中整帖移除
-    // - payloadCheckAllOuter: 载荷判定不限于 common_card——Bounty/GamePromo 原实现
-    //   对任意非 head/命中键的外层卡都做载荷探测, Goods/Score 仅对 common_card
+    // - payloadCheckAllOuter: 对任意非 head/命中键的外层卡也做载荷探测
+    // - flatPosts: 遇到 feed_head 时按连续的已知分段判定整帖
     class TemplateFilterSpec(
         val dropKeys: Set<String>,
         val innerKeys: Set<String> = emptySet(),
         val headPredicate: ((Any) -> Boolean)? = null,
         val payloadPredicate: ((Any) -> Boolean)? = null,
         val payloadCheckAllOuter: Boolean = false,
+        val flatPosts: Boolean = false,
     )
 
     // 入口名推断"是否内层分段列表"的 owner 纠偏。TemplateAdapter.setList 不只被
@@ -441,23 +447,72 @@ object Fs9Api : XposedContext() {
         return out ?: list
     }
 
+    internal val GOODS_KEYS = setOf("feed_link_store", "feed_landmine_goods", "feed_store")
+    internal val BOOKING_KEYS = setOf("feed_mount_book")
+
+    // 七版注册表 qw9/zx9/qy9/fz9/e0a/baa/uba 均有这些键。商品和预约可混排，
+    // 无论哪个开关开启，都要走到同一帖尾。是否屏蔽只由当前过滤规格决定。
+    private val POST_PARTS = setOf(
+        "title", "abstract", "pic", "multi_pic", "multi_pic_grid", "img_text", "feed_mix",
+        "feed_pic_content", "feed_pic_single", "feed_tag", "feed_forum_tag", "feed_tips",
+        "feed_interaction", "feed_discuss", "feed_voice", "card_single_link", "card_multi_link",
+        "card_multi_link_mount", "card_reply_mount", "feed_mount", "feed_mount_host",
+        "feed_origin_mount", "feed_download", "card_multi_vote", "feed_score", "feed_score_mount"
+    ) + GOODS_KEYS + BOOKING_KEYS
+
+    // 返回帖尾后一位。只跨过已知帖内组件，下一帖头、独立卡、未知键和 null 留给外层处理。
+    private inline fun scanPostParts(list: List<*>, from: Int, visit: (String) -> Unit): Int {
+        for (i in from until list.size) {
+            val key = cardKey(list[i]) ?: return i
+            if (key == "social_bar" || key == "card_interact_bar") return i + 1
+            if (key !in POST_PARTS) return i
+            visit(key)
+        }
+        return list.size
+    }
+
+    private fun isSinglePost(list: List<*>): Boolean {
+        // 内层 setList 也可能只有正文分段，没有帖头。
+        val from = if (cardKey(list[0]) == FEED_HEAD_KEY) 1 else 0
+        return scanPostParts(list, from) {} == list.size
+    }
+
+    // 从头段向后找边界，整段判完再复制，连续命中也只使用原列表坐标。
+    private fun blockedPostEnd(list: List<*>, start: Int, spec: TemplateFilterSpec): Int {
+        var blocked = spec.headPredicate?.let { predicate ->
+            cardPayload(list[start])?.let(predicate)
+        } == true
+        val end = scanPostParts(list, start + 1) { key ->
+            if (key in spec.innerKeys) blocked = true
+        }
+        return if (blocked) end else start
+    }
+
     // 两级拦截主循环(收编自 Bounty/GamePromo/Goods/Score 的逐字同构实现),
     // 返回原列表表示无需修改:
     // - 内层分段列表(feed_head/title/... 渲染必经 TemplateAdapter.setList):
     //   内层键/head 命中且该列表无外层合成卡时整列表置空, 该帖无内容可渲染;
-    // - 外层入口(g0/j0/L/P/R): 只移除条目本身, 防未知形态把整页清空
+    // - 外层入口(g0/j0/L/P/R): 只移除命中卡或已确定边界的平铺帖
     fun filterTemplateList(list: List<*>?, innerList: Boolean, spec: TemplateFilterSpec): List<*>? {
         if (list == null || list.isEmpty()) return list
         if (!resolve()) return list
         var out: MutableList<Any?>? = null
         var innerBlocked = false
         var hasOuterComposite = false
+        // setList 也被推荐列表复用。仅在单帖分段列表中允许按商品/预约键清空，
+        // 混排的独立卡、未知卡和多个帖头一律按外层边界处理。
+        val singlePost = innerList && (!spec.flatPosts || isSinglePost(list))
+        var skipUntil = 0
         for (i in list.indices) {
+            if (i < skipUntil) continue
             val item = list[i]
             var drop = false
             if (item != null) {
                 val key = cardKey(item)
-                if (key in COMPOSITE_CARD_KEYS) {
+                if (key == FEED_HEAD_KEY && spec.flatPosts && !singlePost) {
+                    skipUntil = blockedPostEnd(list, i, spec)
+                    drop = skipUntil > i
+                } else if (key in COMPOSITE_CARD_KEYS) {
                     hasOuterComposite = true
                     val payload = runCatching { cardPayload(item) }.getOrNull()
                     if (payload != null && spec.payloadPredicate?.invoke(payload) == true) drop = true
@@ -481,7 +536,7 @@ object Fs9Api : XposedContext() {
                 out?.add(item)
             }
         }
-        if (innerList && innerBlocked && !hasOuterComposite) {
+        if (singlePost && innerBlocked && !hasOuterComposite) {
             return ArrayList<Any?>()
         }
         return out ?: list
