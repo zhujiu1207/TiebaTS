@@ -90,7 +90,9 @@ import gm.tieba.tabswitch.hooker.eliminate.RedTip
 import gm.tieba.tabswitch.hooker.eliminate.RemoveUpdate
 import gm.tieba.tabswitch.hooker.eliminate.UserFilter
 import gm.tieba.tabswitch.hooker.extra.AutoRefresh
+import gm.tieba.tabswitch.hooker.extra.ForbidDoubleClickPraise
 import gm.tieba.tabswitch.hooker.extra.ForbidGesture
+import gm.tieba.tabswitch.hooker.extra.ForbidLongPraise
 import gm.tieba.tabswitch.hooker.extra.FreezeHotUpdate
 import gm.tieba.tabswitch.hooker.extra.LowSpecMode
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
@@ -460,8 +462,10 @@ class XposedInit : XposedContext() {
                 ::AutoSign,
                 ::AutoOpenSign,
                 ::OriginSrc,
-                ::ForbidGesture,
-                ::FreezeHotUpdate,
+            ::ForbidGesture,
+            ::ForbidLongPraise,
+            ::ForbidDoubleClickPraise,
+            ::FreezeHotUpdate,
                 ::FrsTab,
                 ::MsgCenterTab,
                 ::RemoveUpdate,

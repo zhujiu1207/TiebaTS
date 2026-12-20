@@ -1,5 +1,6 @@
 package gm.tieba.tabswitch.bridge
 
+import gm.tieba.tabswitch.hooker.extra.blockPostGesture
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import org.junit.Assert.assertEquals
@@ -38,7 +39,10 @@ class CallbackInterceptorTest {
          * ApplicationInfo)的抽象方法, 匿名对象实现要在 JVM 上拉起这些类引用, 代理
          * 按名分发可完全避开。attachFramework 是官方注入路径, hook() 委托到假接口。
          */
-        private fun installAndCapture(callback: XC_MethodHook, member: Method): XposedInterface.Hooker {
+        private fun installAndCapture(callback: XC_MethodHook, member: Method): XposedInterface.Hooker =
+            captureInstallation { XposedBridge.hookMethod(member, callback) }
+
+        private fun captureInstallation(install: () -> Unit): XposedInterface.Hooker {
             sLastHooker = null
             val fakeApi = Proxy.newProxyInstance(
                 XposedInterface::class.java.classLoader,
@@ -58,7 +62,7 @@ class CallbackInterceptorTest {
             val module = object : XposedModule() {}
             module.attachFramework(fakeApi as XposedInterface, {})
             XposedBridge.attach(module)
-            XposedBridge.hookMethod(member, callback)
+            install()
             return sLastHooker ?: error("hook() 未被调用, 假接口配置错误")
         }
 
@@ -121,6 +125,25 @@ class CallbackInterceptorTest {
     private fun targetMethod(): Method = FakeTarget::class.java.getDeclaredMethod("greet", String::class.java)
 
     private fun throwingMethod(): Method = FakeTarget::class.java.getDeclaredMethod("boom")
+
+    @Test
+    fun postGestureBlockSkipsVoidOriginOnEveryCall() {
+        val method = FakeTarget::class.java.getDeclaredMethod("onGesture", String::class.java)
+        val hooker = captureInstallation { blockPostGesture(method, "手势测试") }
+        // void 方法正常执行也会返回 null，必须核对 proceed 次数。首次命中后还要继续拦截。
+        repeat(2) {
+            val chain = FakeChain(method, FakeTarget(), arrayOf("{}"))
+            assertEquals(null, hooker.intercept(chain))
+            assertEquals(0, chain.proceedCount)
+        }
+    }
+
+    @Test
+    fun postGestureBlockRejectsNonVoidMethod() {
+        assertThrows(IllegalArgumentException::class.java) {
+            blockPostGesture(targetMethod(), "签名漂移")
+        }
+    }
 
     @Test
     fun beforeSetResultShortCircuitsOrigin() {
@@ -222,6 +245,7 @@ class CallbackInterceptorTest {
     /** 被 hook 的目标类: JVM 上真实可反射调用, 不涉及宿主类。 */
     @Suppress("unused")
     class FakeTarget {
+        fun onGesture(data: String) = Unit
         fun greet(name: String): String = "hello $name"
         fun boom(): String = throw IllegalStateException("origin boom")
     }
