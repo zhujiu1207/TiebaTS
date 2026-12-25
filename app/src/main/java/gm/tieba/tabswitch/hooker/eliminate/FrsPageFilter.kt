@@ -29,7 +29,7 @@ class FrsPageFilter : XposedContext(), IHooker, KeywordFilter {
     }
 
     private fun filterPageData(pageData: Any) {
-        val keywords = getKeywords()
+        val keywords = getActiveKeywords()
         if (keywords.isEmpty()) return
         filterBusinessInfoFeedList(pageData) { key, value ->
             when (key) {

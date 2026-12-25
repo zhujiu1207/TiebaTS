@@ -296,6 +296,28 @@ object Fs9Api : XposedContext() {
         return out
     }
 
+    // 文本组件可能使用 SpannableStringBuilder 等 CharSequence 实现, 不能只看
+    // String 字段。按字段形状读取可覆盖 feed_tag 的富文本内容并避开混淆字段名。
+    private val elementCharSequenceFields =
+        java.util.concurrent.ConcurrentHashMap<Class<*>, List<Field>>(16)
+
+    fun resolveCharSequenceFields(clazz: Class<*>): List<Field> {
+        elementCharSequenceFields[clazz]?.let { return it }
+        val out = ArrayList<Field>(2)
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            for (field in current.declaredFields) {
+                if (Modifier.isStatic(field.modifiers)) continue
+                if (!CharSequence::class.java.isAssignableFrom(field.type)) continue
+                field.isAccessible = true
+                out.add(field)
+            }
+            current = current.superclass
+        }
+        elementCharSequenceFields[clazz] = out
+        return out
+    }
+
     // 类的全部非基本数据对象实例字段(含继承), 按类缓存; String/Map/List 及
     // 基本类型排除——调用方用于一层嵌套深入, 容器类型自会被各自的 resolve* 遍历
     private val elementObjectFields = java.util.concurrent.ConcurrentHashMap<Class<*>, List<Field>>(16)
@@ -386,6 +408,12 @@ object Fs9Api : XposedContext() {
     // - payloadPredicate: 外层合成卡载荷判定, 命中整帖移除
     // - payloadCheckAllOuter: 对任意非 head/命中键的外层卡也做载荷探测
     // - flatPosts: 遇到 feed_head 时按连续的已知分段判定整帖
+    // - segmentPredicate: 平铺帖分段判定(不设 dropKeys 键的组件也参与): 外层
+    //   flatPosts 扫描中对 POST_PARTS 内每个已知分段卡取载荷判定, 命中标记
+    //   innerBlocked(整帖边界与 headPredicate 命中共用 blockedPostEnd 的
+    //   "连到 social_bar/card_interact_bar 为止"口径)。与 headPredicate 的差异:
+    //   headPredicate 只看 feed_head, segmentPredicate 看全部已知分段——抽奖蓝框
+    //   (feed_tag)是帖内独立分段而非头部符号, 不设它则平铺形态永远漏拦
     class TemplateFilterSpec(
         val dropKeys: Set<String>,
         val innerKeys: Set<String> = emptySet(),
@@ -393,6 +421,7 @@ object Fs9Api : XposedContext() {
         val payloadPredicate: ((Any) -> Boolean)? = null,
         val payloadCheckAllOuter: Boolean = false,
         val flatPosts: Boolean = false,
+        val segmentPredicate: ((String, Any) -> Boolean)? = null,
     )
 
     // 入口名推断"是否内层分段列表"的 owner 纠偏。TemplateAdapter.setList 不只被
@@ -478,12 +507,31 @@ object Fs9Api : XposedContext() {
     }
 
     // 从头段向后找边界，整段判完再复制，连续命中也只使用原列表坐标。
+    // segmentPredicate: 平铺帖已知分段(feed_tag 等 POST_PARTS 组件)的载荷判定,
+    // 命中与 headPredicate 命中等价——整帖按 blockedPostEnd 边界整体移除
     private fun blockedPostEnd(list: List<*>, start: Int, spec: TemplateFilterSpec): Int {
         var blocked = spec.headPredicate?.let { predicate ->
             cardPayload(list[start])?.let(predicate)
         } == true
-        val end = scanPostParts(list, start + 1) { key ->
+        var end = list.size
+        for (index in start + 1 until list.size) {
+            val key = cardKey(list[index])
+            if (key == null) {
+                end = index
+                break
+            }
+            if (key == "social_bar" || key == "card_interact_bar") {
+                return if (blocked) index + 1 else start
+            }
+            if (key !in POST_PARTS) {
+                end = index
+                break
+            }
             if (key in spec.innerKeys) blocked = true
+            if (!blocked && spec.segmentPredicate != null) {
+                val payload = runCatching { cardPayload(list[index]) }.getOrNull()
+                if (payload != null && spec.segmentPredicate.invoke(key, payload)) blocked = true
+            }
         }
         return if (blocked) end else start
     }
@@ -512,6 +560,34 @@ object Fs9Api : XposedContext() {
                 if (key == FEED_HEAD_KEY && spec.flatPosts && !singlePost) {
                     skipUntil = blockedPostEnd(list, i, spec)
                     drop = skipUntil > i
+                } else if (spec.flatPosts && !singlePost && key != null && key in POST_PARTS &&
+                    spec.segmentPredicate != null
+                ) {
+                    // 无头段平铺帖兜底: 首页推荐流存在不以 feed_head 开头的条目形态
+                    // (头段被服务端折叠或列表切片导致), feed_tag 等分段卡直挂外层时
+                    // 不会被上面 feed_head 分支扫到。命中即回溯移除本帖已扫过的
+                    // 连续分段(从当前 i 回到上一未知键/null 键之后), 边界口径与
+                    // blockedPostEnd 一致: 只吃 POST_PARTS 已知分段, 未知键与 null
+                    // 保留给下一轮判定, 防跨帖误删
+                    val payload = runCatching { cardPayload(item) }.getOrNull()
+                    if (payload != null && spec.segmentPredicate.invoke(key, payload)) {
+                        drop = true
+                        var back = i - 1
+                        while (back >= 0) {
+                            val backKey = cardKey(list[back])
+                            if (backKey == null || backKey !in POST_PARTS) break
+                            if (backKey in COMPOSITE_CARD_KEYS) break
+                            if (out == null) {
+                                out = ArrayList(list.size)
+                                for (j in 0 until back) out.add(list[j])
+                            } else {
+                                // out 已建(前段有 drop): 回溯段仍需从 out 尾部弹出
+                                while (out.size > back) out.removeAt(out.size - 1)
+                            }
+                            back--
+                        }
+                        skipUntil = i + 1
+                    }
                 } else if (key in COMPOSITE_CARD_KEYS) {
                     hasOuterComposite = true
                     val payload = runCatching { cardPayload(item) }.getOrNull()

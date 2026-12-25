@@ -24,6 +24,7 @@ import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.Constants.strings
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
+import gm.tieba.tabswitch.dao.Preferences.getAll
 import gm.tieba.tabswitch.dao.Preferences.getString
 import gm.tieba.tabswitch.dao.Preferences.putBoolean
 import gm.tieba.tabswitch.dao.Preferences.putString
@@ -60,6 +61,19 @@ import java.lang.reflect.Method
  * @param toastOnFailure 对话框保存/自动清空等已有后续日志的静默路径传 false
  * @return 视觉操作是否成功; 调用方据此决定状态落盘时机, 保持各自原有顺序语义
  */
+// TYPE_DIALOG 文本过滤(过滤用户/吧内帖子/帖子回复)的启用状态键推导:
+// 文本键(user_filter 等)只存名单内容, 开/关独立记忆——关闭保留内容(开关只管
+// 启停), 开关视觉与过滤回调(KeywordFilter.getActiveKeywords)共用本推导。
+// 无 _enabled 键=true 兼容旧版升级(旧版语义"有值即启用", 升级后未点过开关
+// 的用户行为不变), 显式 false 才视为关闭
+internal fun dialogEnabledKey(textKey: String): String = "${textKey}_enabled"
+
+internal fun dialogSwitchShouldBeOn(
+    textConfigured: Boolean,
+    enabledKeyExists: Boolean,
+    enabled: Boolean,
+): Boolean = textConfigured && (!enabledKeyExists || enabled)
+
 internal fun TSPreferenceHelper.SwitchButtonHolder.turnSafely(
     on: Boolean? = null,
     toastOnFailure: Boolean = true
@@ -282,11 +296,16 @@ object TSPreferenceHelper : XposedContext() {
 
                     TYPE_DIALOG -> {
                         switchButton = createButton(text, null, false) { _ -> showTextDialog(activity, text, dialogHint) }
-                        // 开关可直接点按: 开→关 自动清空设置值并关闭(纯文本过滤无独立
-                        // "关"态, 关即无值); 关→开 无内容可开, 转发整行打开输入对话框。
-                        // 行点击仍为打开对话框(编辑已有内容)。
-                        // 触摸须消费: 若放行, 内层开关被直接点按时只改视觉不落盘(本类型
-                        // 不注册 sIdToTag), 造成"开关显示开但过滤未生效"的错位
+                        // 开关只切"是否启用", 名单/关键词文本独立保留(2026-12-23 维护者
+                        // 裁决): 关闭再打开内容不清空, "清空"职责移交给输入对话框
+                        // (输入框留空点确定=删除设置值, 主动清空与误触关闭分离)。
+                        // 开关视觉态存独立布尔键 "<key>_enabled"——文本键有值但开关关
+                        // 的状态(设置恢复/旧版升级)也能如实显示; 开→关仅置 false,
+                        // 关→开有文本时直接恢复启用。回调侧过滤行为由三个过滤器
+                        // 查 <key>_enabled 门控(无键=true 兼容旧版升级: 老版本语义
+                        // "有值即启用", 升级后不点开关行为不变)
+                        // 触摸须消费: 若放行, 内层开关被直接点按时只改视觉不落盘
+                        // (本类型不注册 sIdToTag), 造成"开关显示开但过滤未生效"的错位
                         bdSwitchView.setOnTouchListener { v, event ->
                             runCatching {
                                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -301,17 +320,38 @@ object TSPreferenceHelper : XposedContext() {
                             val inside = event.x >= 0f && event.x <= v.width &&
                                 event.y >= 0f && event.y <= v.height
                             if (event.actionMasked == MotionEvent.ACTION_UP && inside) {
-                                if (getString(mKey) != null) {
-                                    remove(mKey)
+                                val enabledKey = dialogEnabledKey(mKey)
+                                val enabled = !getAll().containsKey(enabledKey) || getBoolean(enabledKey)
+                                if (getString(mKey) != null && !enabled) {
+                                    // 关→开: 名单文本在、开关此前被关——恢复启用
+                                    putBoolean(enabledKey, true)
+                                    turnSafely(true, toastOnFailure = false)
+                                    Logger.log("过滤规则 [$text] 已启用")
+                                } else if (getString(mKey) != null) {
+                                    // 开→关: 只关不过滤, 文本保留
+                                    putBoolean(enabledKey, false)
                                     turnSafely(false, toastOnFailure = false)
-                                    Logger.log("过滤规则 [$text] 已关闭并清空")
+                                    Logger.log("过滤规则 [$text] 已关闭(内容保留)")
                                 } else {
                                     runCatching { switchButton.performClick() }
                                 }
                             }
                             true
                         }
-                        if (getString(mKey) != null) bdSwitch.turnOn() else bdSwitch.turnOff()
+                        // 旧版升级兼容: 无 _enabled 键=true(旧版语义"有值即启用");
+                        // 显式 false(开关被关过)才显示关
+                        val textConfigured = getString(mKey) != null
+                        val enabledKey = dialogEnabledKey(mKey)
+                        val switchOn = dialogSwitchShouldBeOn(
+                            textConfigured,
+                            getAll().containsKey(enabledKey),
+                            getBoolean(enabledKey),
+                        )
+                        if (!switchOn) {
+                            bdSwitch.turnOff()
+                        } else {
+                            bdSwitch.turnOn()
+                        }
                     }
                 }
                 switchButton.addView(bdSwitchView)
@@ -419,7 +459,9 @@ object TSPreferenceHelper : XposedContext() {
                     alert.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { _ ->
                         // 设置值均为纯文本语义(关键词/用户 ID), 无需保存前校验
                         if (TextUtils.isEmpty(editText.text)) {
+                            // 清空=删除文本键+关: 主动清空路径(与开关关闭"内容保留"分离)
                             remove(mKey)
+                            remove(dialogEnabledKey(mKey))
                             // 同 TYPE_SWITCH 默认路径: 反射漂移时降级, 不击穿宿主主线程
                             turnSafely(false, toastOnFailure = false)
                             Logger.log("过滤规则 [$title] 已清空")
@@ -429,12 +471,17 @@ object TSPreferenceHelper : XposedContext() {
                             // (网络查询为用户明确触发); 以输入框当前内容为准
                             showResolveConfirmDialog(currentActivity, editText.text.toString()) {
                                 putString(mKey, editText.text.toString())
+                                putBoolean(dialogEnabledKey(mKey), true)
                                 turnSafely(true, toastOnFailure = false)
                                 Logger.log("过滤规则 [$title] 已保存")
                                 alert.dismiss()
                             }
                         } else {
                             putString(mKey, editText.text.toString())
+                            // 保存非空内容即启用(与开关态独立键同步): 此前文本存在但开关
+                            // 被关时, 从弹窗改名单会被误理解为"重新开启"——现行为明确:
+                            // 弹窗保存=保存并启用, 开关只管启停
+                            putBoolean(dialogEnabledKey(mKey), true)
                             turnSafely(true, toastOnFailure = false)
                             Logger.log("过滤规则 [$title] 已保存")
                             alert.dismiss()

@@ -813,7 +813,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         // setOnButtonClickListener 会替换默认点击处理, 切换须在此显式做
         // (按偏好目标态 turnOn/turnOff, 与 TYPE_SWITCH 默认处理器同口径);
         // 仅"关→开"时补 Toast 提示
-        val hidePbInteractBar = SwitchButtonHolder(activity, "隐藏帖内互动栏", "hide_pb_interact_bar", SwitchButtonHolder.TYPE_SWITCH)
+        val hidePbInteractBar = SwitchButtonHolder(activity, "隐藏帖子互动栏", "hide_pb_interact_bar", SwitchButtonHolder.TYPE_SWITCH)
         hidePbInteractBar.setOnButtonClickListener { _ ->
             val turningOn = !getBoolean("hide_pb_interact_bar")
             hidePbInteractBar.turnSafely(turningOn)
@@ -966,6 +966,10 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         }
         preferenceLayout.addView(subPbLatestSort)
 
+        // 修改表情图预览: 点击表情改为打开大图查看器(替代原生"添加表情/加料"弹层)。
+        // 与"修改楼中楼排序"同属帖子浏览体验, 就近聚合
+        preferenceLayout.addView(SwitchButtonHolder(activity, "修改表情图预览", "emo_image_viewer", SwitchButtonHolder.TYPE_SWITCH))
+
         // 自定义评论图标: 打开开关先弹配置弹窗, 保存后才开启并生效
         val commentToolbar = SwitchButtonHolder(activity, "自定义评论图标", "comment_toolbar", SwitchButtonHolder.TYPE_SWITCH)
         commentToolbar.setOnButtonClickListener { _ ->
@@ -986,7 +990,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         // 字号滑条), 保存后开启; 关闭走默认切换。hooker 按 custom_font_size
         // 键注册(activeHookerKeys), 字号回调实时读偏好。
         // 置于"吧内页面默认最新"之后: 功能域同属帖子浏览体验, 就近聚合
-        val customFontSize2 = SwitchButtonHolder(activity, "自定义帖内字体大小", CustomFontSize.KEY_SWITCH, SwitchButtonHolder.TYPE_SWITCH)
+        val customFontSize2 = SwitchButtonHolder(activity, "自定义帖子字体大小", CustomFontSize.KEY_SWITCH, SwitchButtonHolder.TYPE_SWITCH)
         customFontSize2.setOnButtonClickListener { _ ->
             if (!getBoolean(CustomFontSize.KEY_SWITCH)) {
                 CustomFontSize.showConfigDialog(activity) {
@@ -1036,9 +1040,9 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页游戏推广贴", "purge_game_promo_post", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽热点与热点TOP", "purge_hot_post", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽可能感兴趣的吧", "purge_recommend_forum", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽帖子吧友在讨论", "purge_share_chatroom", SwitchButtonHolder.TYPE_SWITCH))
+        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽帖子相似内容推荐", "purge_similar_thread", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽邀您回答与吧广播", "msg_center_purge", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽帖子内吧友在讨论", "purge_share_chatroom", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽帖子内相似内容推荐", "purge_similar_thread", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "过滤吧内帖子", "frs_page_filter", SwitchButtonHolder.TYPE_DIALOG, "keyword_hint"))
         preferenceLayout.addView(SwitchButtonHolder(activity, "过滤帖子回复", "content_filter", SwitchButtonHolder.TYPE_DIALOG, "content_hint"))
         preferenceLayout.addView(SwitchButtonHolder(activity, "过滤用户", "user_filter", SwitchButtonHolder.TYPE_DIALOG, "id_hint"))

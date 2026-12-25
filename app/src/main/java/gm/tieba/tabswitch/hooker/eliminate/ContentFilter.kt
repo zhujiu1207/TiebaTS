@@ -24,7 +24,7 @@ class ContentFilter : XposedContext(), IHooker, KeywordFilter {
                 "tbclient.PbPage.DataRes\$Builder",
                 "build", Boolean::class.javaPrimitiveType
             ) { param ->
-                val keywords = getKeywords()
+                val keywords = getActiveKeywords()
                 if (keywords.isEmpty()) return@hookBeforeMethod
                 filterProtoBuilderList(param.thisObject, "post_list") { post ->
                     post != null && runCatching {
@@ -43,7 +43,7 @@ class ContentFilter : XposedContext(), IHooker, KeywordFilter {
                 "tbclient.SubPost\$Builder",
                 "build", Boolean::class.javaPrimitiveType
             ) { param ->
-                val keywords = getKeywords()
+                val keywords = getActiveKeywords()
                 if (keywords.isEmpty()) return@hookBeforeMethod
                 filterProtoBuilderList(param.thisObject, "sub_post_list") { subPost ->
                     subPost != null && runCatching {
@@ -59,7 +59,7 @@ class ContentFilter : XposedContext(), IHooker, KeywordFilter {
                 "tbclient.PbFloor.DataRes\$Builder",
                 "build", Boolean::class.javaPrimitiveType
             ) { param ->
-                val keywords = getKeywords()
+                val keywords = getActiveKeywords()
                 if (keywords.isEmpty()) return@hookBeforeMethod
                 filterProtoBuilderList(param.thisObject, "subpost_list") { subPost ->
                     subPost != null && runCatching {

@@ -23,6 +23,18 @@ internal interface KeywordFilter {
         return keywords
     }
 
+    // 启用门控后的关键词(过滤回调统一入口): TYPE_DIALOG 文本过滤的开关只管
+    // 启停(2026-12-23 起关闭保留名单文本), 启用状态存 "<key>_enabled" 布尔键。
+    // 无键=true 兼容旧版升级: 旧版语义"有值即启用", 升级后未点过开关的用户
+    // 行为不变; 显式 false 时返回空=不过滤, 名单文本原样保留
+    fun getActiveKeywords(): List<String> {
+        val enabledKey = gm.tieba.tabswitch.hooker.dialogEnabledKey(key())
+        if (gm.tieba.tabswitch.dao.Preferences.getAll().containsKey(enabledKey) &&
+            !gm.tieba.tabswitch.dao.Preferences.getBoolean(enabledKey)
+        ) return emptyList()
+        return getKeywords()
+    }
+
     // 文本命中任一关键词; 文本侧整串转小写一次, 关键词已在缓存时预转小写
     fun matchesKeyword(keywords: List<String>, text: String?): Boolean {
         if (text.isNullOrEmpty()) return false

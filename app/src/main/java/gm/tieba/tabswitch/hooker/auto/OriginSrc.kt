@@ -216,6 +216,46 @@ class OriginSrc : XposedContext(), IHooker {
                     }
                 }
 
+                register("hide_origin_btn") {
+                    // 隐藏长按菜单"查看原图"按钮——随查看原图主开关合并生效, 无独立
+                    // 偏好键(2026-12-22 维护者裁决): 功能开启后按钮已是冗余入口
+                    // (点它请求的原图与已显示的是同一张), 开启功能即收纳菜单,
+                    // 关闭功能按钮自然恢复。
+                    // 链路(23.0.1.0 jadx 实证, 三版同构): 弹层按钮文案在
+                    // UrlDragImageView.e0() 构建——W() 判 K(mIsShowOrigonButton
+                    // && !isBlockedPic && originalUrl 非空) 为真时 a0="查看原图(大小)"
+                    // 否则 a0=null; 文案经 h8c.b(int)→ShareDialogConfig.originImgText
+                    // 传入弹层构建器 fhf, "if (S != null) 才 add(查看原图)"。
+                    // before e0() 把 K.mIsShowOrigonButton 置 false ⇒ W()=false ⇒
+                    // a0=null ⇒ 按钮不添加。下载链闭合核对(2026-12-22 审查轮, 全源码
+                    // 调用方检索): 点按钮的下载入口 J() 唯一调用方是
+                    // MultiImageView.r(int), 而 r(int) 唯一调用方是 h8c.g.onClick
+                    // (= dialogDownloadOriginListener, 仅弹层"查看原图"项可达)——
+                    // f0()/J() 本身不判 W(), 但入口项随 a0=null 整个不添加, 下载链
+                    // 不可达, 无悬空路径。
+                    // 形状核对(兼容窗口三版逐字同构, e0()@77185/77134/77134):
+                    // com.baidu.tieba 23.0.1.0/22.15.5.0/22.15.1.1 的
+                    // UrlDragImageView.e0() 无参 void 无重载(findAndHookMethod
+                    // 精确匹配无参版本), K 为 ImageUrlData 字段; ImageUrlData
+                    // .mIsShowOrigonButton 为 public boolean(默认构造置 true)。
+                    // e0() 在图片加载/下载回调等多处重刷 a0, before 每次都先钉死
+                    // 标志位, 宿主后续重调 e0() 不会复活按钮。
+                    val urlDragClass = XposedHelpers.findClass(
+                        "com.baidu.tbadk.coreExtra.view.UrlDragImageView", sClassLoader
+                    )
+                    val assistDataClass = XposedHelpers.findClass(
+                        "com.baidu.tbadk.coreExtra.view.ImageUrlData", sClassLoader
+                    )
+                    val showFlag = XposedHelpers.findField(assistDataClass, "mIsShowOrigonButton")
+                    hookBeforeMethod(urlDragClass, "e0") { param ->
+                        guard("hide_origin_btn") {
+                            val assist = XposedHelpers.getObjectField(param.thisObject, "K")
+                                as? Any ?: return@guard
+                            showFlag.set(assist, false)
+                        }
+                    }
+                }
+
                 // 仅在实际挂上钩子时置位: 保留网络回调再触发时的重试能力
                 if (unhookList.isNotEmpty()) {
                     sHooked = true

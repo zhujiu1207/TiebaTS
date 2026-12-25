@@ -7,8 +7,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// 固定版本号: 不再从 git 历史推导
-val commitCount = 40092
+// 固定版本号: 不再从 git 历史推导。versionCode 跟随 versionName 手工维护:
+// 主版本*10000 + 次版本*1000 + 修订*100(尾数两位留量), 两段式口径见 AGENTS.md
+// "versionCode 维护规则"——测试轮尾数可 +1 递增(54201/54202…仅本机验证),
+// 推送阶段重置回 base(5.4.2 -> 54200, 5.4.3 -> 54300), 单调不减是硬约束
+val commitCount = 54300
 val commitCountSinceLatestTag = "0"
 // Android 17 为 API 37.0（Google 已改为小数版本命名, 平台包名 android-37.0,
 // 不存在 android-37 —— AGP 8.x 必须用 spec 式 DSL 指定 minor 版本）。
@@ -31,7 +34,7 @@ android {
         minSdk = 28
         targetSdk = targetSdkVersion
         versionCode = commitCount
-        versionName = "5.4.2"
+        versionName = "5.4.3"
         if (versionName!!.contains("alpha") || versionName!!.contains("beta")) {
             versionNameSuffix = ".$commitCountSinceLatestTag"
         }

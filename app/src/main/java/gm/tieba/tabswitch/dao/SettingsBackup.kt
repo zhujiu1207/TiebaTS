@@ -58,7 +58,7 @@ object SettingsBackup {
         "fold_top_card_view", "follow_filter", "home_search_icon", "one_key_lottery", "auto_sign",
         "auto_open_sign", "red_tip", "origin_src_only_wifi", "origin_src", "collect_snapshot",
         "select_clipboard", "sub_pb_latest_sort", "comment_toolbar", "history_cache", "frs_tab",
-        "msg_center_tab", "save_images", "remove_update", "forbid_gesture", "freeze_hot_update",
+        "msg_center_tab", "save_images", "emo_image_viewer", "remove_update", "forbid_gesture", "freeze_hot_update",
         "auto_refresh", "notification_detect", "retail_store", "purge_video", "purge_help_post",
         "purge_reply_post", "purge_vote_post", "purge_lottery_post", "purge_live_post", "purge_bounty_post",
         "purge_goods_post", "purge_score_post", "purge_game_promo_post", "purge_hot_post",

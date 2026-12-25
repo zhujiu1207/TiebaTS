@@ -1,30 +1,27 @@
 package gm.tieba.tabswitch.hooker.eliminate
 
+import android.text.SpannableStringBuilder
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
 
-// 屏蔽首页抽奖贴。22.15 新增功能, 仅按 22.15 形状取证设计, 不做旧版本兼容。
-// 判定依据(22.15 实证): 抽奖贴在首页推荐流模板卡上不携带 ThreadData 级的
-// is_activity/act_info 字段(首页模板卡数据链 ov9/bk9/go9 与 ThreadData 无关,
-// 全工程检索排除), 唯一可见特征是服务端下发的 FeedHeadSymbol 头部标签:
-//   - type=1 → 文本标签(EnableDegradeTextData, 22.15 混淆名 al9), 文本即
-//     FeedHeadText.text, 实机形态为「抽奖进行中/抽奖未开始/抽奖已关闭/
-//     抽奖已结束」(ThreadData 侧标签资源 0x7f0f0d31~34 的同源文案);
-//   - type=4 → 双图标标签(EnableDegradeStackData, 22.15 混淆名 zk9)。
-// 文案是服务端下发, APK 内无字面锚点(与打分卡同型), 故按标签文本「抽奖」
-// 前缀判定——四态文案共享该前缀, 普通帖头部的「已采纳/楼主/时间」等标签
-// 不含此字样。
-// 实现走形状扫描而非按名绑定: CardHeadUiState 类名稳定(22.15 实证), 从它的
-// 头部数据对象(fk9/CardHeadData, 经一层对象字段可达)的三个标签 List 字段
-// (mainData/extraData/altExtraData)反射取标签元素, 对元素 String 字段做
-// 「抽奖」前缀判定, 不绑定 al9/zk9 等轮换混淆名, 标签实现类名轮换不影响判定。
-// 误伤边界: 只读不写, 不触碰 ScoringComponentView 等共享视图; 「抽奖」前缀不匹配
-// heatTopicVote 热点话题卡(HotPostFilter 管辖)与 card_vote 投票卡
-// (VotingPostFilter 管辖), 三者互不交叉。
-// 两级拦截与列表入口同 GamePromoPostFilter(共享脚手架见 Fs9Api.filterTemplateList):
-// headPredicate 判独立 feed_head 段, payloadPredicate 经 payloadHasHead 探
-// 测合成卡载荷内的内层 head, payloadCheckAllOuter 与 GamePromo 同口径
-// (抽奖标签可能出现在任意外壳卡的头部段内)。
+// 屏蔽首页抽奖贴。判定证据链(2026-12-24 上机取证, 探针 B/C 实测 23.0.1.0):
+// 官方推广抽奖贴(三国志王道天下吧等)的「抽奖」蓝框不再是独立组件——uiautomator
+// 证实标签文本拼在标题 TextView 内("抽奖【送iPhoneDuo】…"), 管线复检证实其
+// 合成卡内层键序列为 feed_head/title/abstract/pic/recommend_info/social_bar,
+// 无 feed_tag 分段; CardTagView 绑定钩子零触发。即服务端把抽奖标签改为
+// 标题段前缀文本下发, feed_tag/CardTagUiState 链路(22.15 老形态)已废弃。
+// 判定腿(两腿并存, 覆盖新旧两种下发形态):
+// 1) title 分段腿: 标题 UI 态(23.0.1.0 rs9 / 22.15.5.0 yq9 / 22.15.1.1 gh9,
+//    三版回核形状一致)的 SpannableStringBuilder 字段以「抽奖」开头 → 整帖移除。
+//    只按 startsWith 判 title: 正文含"抽奖"字的普通讨论帖不受影响
+//    (见误伤边界), 蓝框语义=服务端下发的前缀标签, 拼在标题最前。
+// 2) feed_tag 腿: 合成卡载荷内 feed_tag 组件 CharSequence 字段含「抽奖」
+//    (22.15 老宿主兼容窗口内蓝框仍可能以此形态下发, 三版 CardTagUiState
+//    contentSpan 形状回核一致)。
+// 匹配规则: title 腿 startsWith(前缀语义, 防误删标题正文含"抽奖"的普通帖);
+// feed_tag 腿 contains(蓝框是独立组件, 文本就是标签本身)。
+// 误伤边界: 抽奖四态文案(进行中/未开始/已关闭/已结束)与推广标题共享「抽奖」
+// 前缀; 正文/摘要不参与匹配, 用户自发的抽奖讨论帖(标题不含前缀)不命中。
 class LotteryPostFilter : XposedContext(), IHooker {
 
     override fun key(): String {
@@ -43,55 +40,83 @@ class LotteryPostFilter : XposedContext(), IHooker {
         }
     }
 
-    // 抽奖文案统一前缀: 服务端四态标签(进行中/未开始/已关闭/已结束)共享
+    // 抽奖文案统一特征: 服务端四态标签(进行中/未开始/已关闭/已结束)共享"抽奖"字样
     private val LOTTERY_TEXT_PREFIX = "抽奖"
 
     private val spec = Fs9Api.TemplateFilterSpec(
         dropKeys = emptySet(),
-        headPredicate = { head -> isLotteryHead(head) },
-        payloadPredicate = { payload -> Fs9Api.payloadHasHead(payload) { isLotteryHead(it) } },
-        // 原口径同 GamePromo: 对任意非 head/命中键的外层卡都做载荷内 head 探测
+        payloadPredicate = { payload -> payloadHasLotteryTag(payload) },
         payloadCheckAllOuter = true,
+        // 平铺腿: feed_tag/title 作为顶层分段(非合成卡内嵌)时载荷直接是
+        // CardTagUiState/rs9, 不设 segmentPredicate 则该形态永远漏拦
+        flatPosts = true,
+        segmentPredicate = { key, payload ->
+            when (key) {
+                // title 腿: 标题 UI 态首个 SpannableStringBuilder 字段(三版回核
+                // 形状一致)以「抽奖」开头
+                TITLE_KEY -> isLotteryTitle(payload)
+                FEED_TAG_KEY -> isLotteryTag(payload)
+                else -> false
+            }
+        },
     )
 
-    // feed_head 载荷(CardHeadUiState)是否含「抽奖」前缀标签。
-    // 扫描路径(22.15 结构实证): CardHeadUiState 自身的 List 字段(s/z/A)是
-    // StatData 统计条目(String 值为统计键名, 无标签文案)——标签元素(al9/zk9,
-    // 携带「抽奖」文案)在头部数据对象 k(fk9/CardHeadData)的 mainData/extraData/
-    // altExtraData 三个 List 字段内。故须先经一层对象字段深入到 fk9, 再扫其
-    // List 字段元素的 String 字段(文本标签文案存 f 字段, 构造参数 text 直存;
-    // 双图标标签无文案字段, 前缀扫描只可能命中真实携带文案的标签)。
-    private fun isLotteryHead(head: Any): Boolean {
-        // 第一层: CardHeadUiState 的对象字段(k=headData)与 List 字段(直接挂
-        // 标签列表的形态兜底, 防结构变体)
-        if (hasLotteryText(head, 1)) return true
+    private companion object {
+        const val FEED_TAG_KEY = "feed_tag"
+        const val TITLE_KEY = "title"
+    }
+
+    internal fun isLotteryTag(tag: Any): Boolean =
+        Fs9Api.resolveCharSequenceFields(tag.javaClass).any { field ->
+            if (field.type == String::class.java) return@any false
+            val value = runCatching { field.get(tag) as? CharSequence }.getOrNull()
+            hasLotteryLabel(value)
+        }
+
+    // title 分段判定: 标题 UI 态(rs9/yq9/gh9 三版同形)的首个 SpannableStringBuilder
+    // 实例字段即标题富文本。startsWith 语义: 蓝框是服务端下发的前缀标签,
+    // 标题正文含"抽奖"二字的普通讨论帖(如"晒一下抽奖结果")不会以它开头
+    internal fun isLotteryTitle(state: Any): Boolean {
+        for (field in Fs9Api.resolveCharSequenceFields(state.javaClass)) {
+            if (field.type != SpannableStringBuilder::class.java) continue
+            val value = runCatching { field.get(state) as? CharSequence }.getOrNull() ?: continue
+            if (startsWithLotteryPrefix(value)) return true
+        }
         return false
     }
 
-    // 元素 String 字段值是否以「抽奖」开头。depth=剩余可深入对象层数:
-    // 1 层覆盖 CardHeadUiState→fk9(标签列表所在层), 标签元素(al9)直接可达;
-    // 防未知引用链把扫描放大成全图遍历。命中即返回, 未命中代价 = 有限字段反射。
-    private fun hasLotteryText(obj: Any, depth: Int): Boolean {
-        for (field in Fs9Api.resolveStringFields(obj.javaClass)) {
-            val value = runCatching { field.get(obj) as? String }.getOrNull() ?: continue
-            if (value.startsWith(LOTTERY_TEXT_PREFIX)) return true
-        }
-        // List 字段: 标签元素/统计条目逐个判定(元素本身可能又是带 String 字段的
-        // 数据对象, 交给下方的对象深入统一处理)
-        for (field in Fs9Api.resolveListFields(obj.javaClass)) {
-            val inner = runCatching { field.get(obj) as? List<*> }.getOrNull() ?: continue
-            for (element in inner) {
-                if (element == null || element is String) continue
-                if (hasLotteryText(element, 0)) return true
+    // 前缀判定(去首尾空白后 startsWith; JVM 单测直接覆盖此语义)
+    internal fun startsWithLotteryPrefix(value: CharSequence?): Boolean =
+        value?.toString()?.trim()?.startsWith(LOTTERY_TEXT_PREFIX) == true
+
+    // 合成卡载荷内的内层判定(供 payloadPredicate): 载荷 List 字段逐元素按
+    // cardKey 定位 feed_tag/title 组件再判定其载荷
+    // (2026-12 上机取证: 抽奖贴=合成卡, 标签拼在 title 分段文本前缀)
+    private fun payloadHasLotteryTag(payload: Any): Boolean {
+        for (field in Fs9Api.resolveListFields(payload.javaClass)) {
+            val inner = runCatching { field.get(payload) as? List<*> }.getOrNull() ?: continue
+            for (item in inner) {
+                if (item == null) continue
+                when (Fs9Api.cardKey(item)) {
+                    FEED_TAG_KEY -> {
+                        val component = Fs9Api.cardPayload(item) ?: continue
+                        if (isLotteryTag(component)) return true
+                    }
+                    TITLE_KEY -> {
+                        val component = Fs9Api.cardPayload(item) ?: continue
+                        if (isLotteryTitle(component)) return true
+                    }
+                }
             }
         }
-        if (depth <= 0) return false
-        // 对象字段深入(一层): CardHeadUiState→fk9(CardHeadData); Map/对象/嵌套
-        // List 已由各自 resolve* 路径覆盖, 此处只走非容器对象字段
-        for (field in Fs9Api.resolveObjectFields(obj.javaClass)) {
-            val nested = runCatching { field.get(obj) }.getOrNull() ?: continue
-            if (hasLotteryText(nested, depth - 1)) return true
-        }
         return false
+    }
+
+    // feed_tag 蓝框组件判定(contains: 组件文本就是标签本身)
+    internal fun hasLotteryLabel(value: CharSequence?): Boolean {
+        if (value == null) return false
+        val text = value.toString().trim()
+        if (text.isEmpty()) return false
+        return LOTTERY_TEXT_PREFIX in text
     }
 }

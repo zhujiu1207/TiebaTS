@@ -32,6 +32,7 @@ import gm.tieba.tabswitch.hooker.TSPreference
 import gm.tieba.tabswitch.hooker.add.HistoryCache
 import gm.tieba.tabswitch.hooker.add.ProfileUserId
 import gm.tieba.tabswitch.hooker.add.SaveImages
+import gm.tieba.tabswitch.hooker.add.EmoImageViewer
 import gm.tieba.tabswitch.hooker.add.SelectClipboard
 import gm.tieba.tabswitch.hooker.add.SubPbLatestSort
 import gm.tieba.tabswitch.hooker.add.ThreadSnapshot
@@ -459,6 +460,7 @@ class XposedInit : XposedContext() {
                 ::FrsPageFilter,
                 ::HistoryCache,
                 ::SaveImages,
+                ::EmoImageViewer,
                 ::AutoSign,
                 ::AutoOpenSign,
                 ::OriginSrc,
