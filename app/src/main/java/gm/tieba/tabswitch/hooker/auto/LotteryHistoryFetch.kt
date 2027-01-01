@@ -105,7 +105,10 @@ internal object LotteryHistoryFetch {
         return result to (reached && confirmed[0])
     }
 
-    // 从最近消息里找"群助手"（含自定义名称机器人）的发言，取其 uid 与显示名（触发参数需与真实机器人一致）
+    // 从最近消息里找"群助手"（昵称含 LOTTERY_GROUP_ASSISTANT_NAME 的机器人）的发言，
+    // 取其 uid 与显示名（触发参数需与真实机器人一致）。注意: 此路只匹配昵称,
+    // 用户改过显示名的机器人不命中——机器人列表路径(见 LotterySupport)才支持
+    // 自定义名+头像哈希兜底, 两路互为补充
     internal fun fetchGroupAssistantInfo(
         context: android.content.Context, roomId: Long
     ): Pair<Long, String>? {

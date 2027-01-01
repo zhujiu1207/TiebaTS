@@ -11,10 +11,13 @@ import gm.tieba.tabswitch.hooker.deobfuscation.StringMatcher
 class AutoRefresh : XposedContext(), IHooker, Obfuscated {
 
     companion object {
-        // 首页缓存管理器/推荐适配器/响应模型: 7 版轮换链见混淆名轮换索引
-        // (23010=knb/fkb, 22155=gkb/bhb, 2215=aab/v6b)
-        private const val CACHE_MGR_CLASS = "com.baidu.tieba.knb"
-        private const val ADAPTER_CLASS = "com.baidu.tieba.fkb"
+        // 23.1.1.0 vqb.a/f/i 保留首读、读盘、自动请求链，onb.a1(null) 转到 U0 发兜底请求。
+        private val CACHE_MANAGERS = listOf("com.baidu.tieba.vqb", "com.baidu.tieba.knb", "com.baidu.tieba.gkb")
+        private val ADAPTERS = listOf(
+            "com.baidu.tieba.onb" to "a1",
+            "com.baidu.tieba.fkb" to "J0",
+            "com.baidu.tieba.bhb" to "J0"
+        )
         private const val DATA_RES_CLASS = "tbclient.Personalized.DataRes"
     }
 
@@ -83,7 +86,14 @@ class AutoRefresh : XposedContext(), IHooker, Obfuscated {
         // bhb J0:3149; 2215 v6b J0:3149)逐字一致; i(boolean) 单参 boolean 形状
         // 各版唯一。
         runCatching {
-            val cacheCls = findClass(CACHE_MGR_CLASS)
+            val cacheCls = CACHE_MANAGERS.firstNotNullOf { name ->
+                XposedHelpers.findClassIfExists(name, sClassLoader)?.takeIf { candidate ->
+                    val read = XposedHelpers.findMethodExactIfExists(candidate, "a")
+                    read?.returnType?.name == DATA_RES_CLASS &&
+                        XposedHelpers.findMethodExactIfExists(candidate, "f")?.returnType == Void.TYPE &&
+                        candidate.declaredFields.any { it.name == "b" && it.type == Boolean::class.javaPrimitiveType }
+                }
+            }
             // (1) a() 前直调 f(): 只在首调(b=false)且内存为 null 时做一次,
             //     不破坏宿主后续状态机(b 由原方法自置 true)。f() 非 synchronized
             //     且不回调 a(), before 内直调无重入死锁; 并发首调最坏重复一次
@@ -104,19 +114,20 @@ class AutoRefresh : XposedContext(), IHooker, Obfuscated {
             val sendI = XposedHelpers.findMethodExactIfExists(
                 cacheCls, "i", Boolean::class.javaPrimitiveType
             )
-            sendI?.let { hookReplaceMethod(it) { _ -> null } }
+            sendI?.takeIf { it.returnType == Void.TYPE }?.let { hookReplaceMethod(it) { _ -> null } }
+        }.onFailure {
+            gm.tieba.tabswitch.util.Logger.log("AutoRefresh: 缓存管理器挂载失败 -- $it")
+        }
+        runCatching {
             // (3) J0(null) 短路: 仅缓存缺失时跳过原方法(原生 null 分支只会 D0()
             //     发兜底请求), 有缓存时原方法完整执行
-            val adapterCls = findClass(ADAPTER_CLASS)
             val dataResCls = findClass(DATA_RES_CLASS)
-            XposedHelpers.findMethodExactIfExists(
-                adapterCls, "J0", dataResCls
-            )?.let { j0 ->
-                hookBeforeMethod(j0) { param ->
-                    if (param.args[0] == null) {
-                        param.setResult(null)
-                    }
-                }
+            val dispatch = ADAPTERS.firstNotNullOf { (owner, method) ->
+                XposedHelpers.findMethodExactIfExists(owner, sClassLoader, method, dataResCls)
+                    ?.takeIf { it.returnType == Void.TYPE }
+            }
+            hookBeforeMethod(dispatch) { param ->
+                if (param.args[0] == null) param.setResult(null)
             }
         }.onFailure {
             gm.tieba.tabswitch.util.Logger.log("AutoRefresh: 阻断腿挂载失败 -- $it")

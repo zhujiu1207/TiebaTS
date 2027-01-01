@@ -47,6 +47,8 @@ class AutoSign : XposedContext(), IHooker {
             MAIN_TAB_ACTIVITY,
             "onCreate", Bundle::class.java
         ) { _ ->
+            // 0:00-1:00 高峰期服务端不允许签到, 跳过本轮(不耗当日限次, 1 点后重试)
+            if (isPeakHourBlocked()) return@hookAfterMethod
             if (!getIsSigned() && mRunning.compareAndSet(false, true)) {
                 // 当日限次(持久化): 失败后允许下次冷启动/重建重试, 但当日最多 3 次,
                 // 避免"某吧永远签不上 + 用户频繁重建页面"演变成请求风暴;

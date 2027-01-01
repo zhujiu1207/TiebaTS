@@ -4,26 +4,23 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 // 固定版本号: 不再从 git 历史推导。versionCode 跟随 versionName 手工维护:
 // 主版本*10000 + 次版本*1000 + 修订*100(尾数两位留量), 两段式口径见 AGENTS.md
 // "versionCode 维护规则"——测试轮尾数可 +1 递增(54201/54202…仅本机验证),
 // 推送阶段重置回 base(5.4.2 -> 54200, 5.4.3 -> 54300), 单调不减是硬约束
-val commitCount = 54300
+val commitCount = 55000
 val commitCountSinceLatestTag = "0"
-// Android 17 为 API 37.0（Google 已改为小数版本命名, 平台包名 android-37.0,
-// 不存在 android-37 —— AGP 8.x 必须用 spec 式 DSL 指定 minor 版本）。
 // compileSdk 37.0 才能引用 API 37 的行为差异常量; targetSdk 保持 34 不动,
 // 避免宿主行为因 targetSdk 提升而变化(本模块 hook 的是贴吧, 不是自身)
 val targetSdkVersion = 34
 
 android {
-    // Android 17 平台包名为 android-37.0(小数命名, 不存在 android-37),
-    // AGP 8.13.2 必须用字符串全名指定(其 javadoc 里的 compileSdk{} spec 块是
-    // AGP 9 的 API, 8.13.2 的 gradle-api jar 中并不存在)
-    compileSdkVersion("android-37.0")
+    // 显式指定次版本以选择 Android 17 的 android-37.0 平台包。
+    compileSdk {
+        version = release(37) { minorApiLevel = 0 }
+    }
     buildToolsVersion = "36.1.0"
     // NDK 26 的 libc++ 头在 API 37 平台头下会与新版 __ANDROID_API__ 分支冲突;
     // 27 已验证可用于 API 36/37 平台头, 且默认开启 16KB page 对齐支持
@@ -34,11 +31,11 @@ android {
         minSdk = 28
         targetSdk = targetSdkVersion
         versionCode = commitCount
-        versionName = "5.4.3"
+        versionName = "5.5.0"
         if (versionName!!.contains("alpha") || versionName!!.contains("beta")) {
             versionNameSuffix = ".$commitCountSinceLatestTag"
         }
-        buildConfigField("String", "TARGET_VERSION", "\"23.0.1.0\"")
+        buildConfigField("String", "TARGET_VERSION", "\"23.1.1.0\"")
         buildConfigField("String", "MIN_VERSION", "\"12.53.1.0\"")
 
         externalNativeBuild {
@@ -55,16 +52,6 @@ android {
                 arguments("-DANDROID_STL=none")
             }
         }
-    }
-    applicationVariants.all {
-        // 注意用 forEach 而非 all{}: all 是"谓词全部满足"的判定, 谓词返回 false
-        // 会在第一个元素后短路——当前单 output 侥幸无害, 引入 ABI 拆分/多 output
-        // 后第二个起不再重命名
-        outputs
-            .map { it as com.android.build.gradle.internal.api.ApkVariantOutputImpl }
-            .forEach { output ->
-                output.outputFileName = "TS_${defaultConfig.versionName}${defaultConfig.versionNameSuffix ?: ""}_${name}.apk"
-            }
     }
     signingConfigs {
         // 密钥材料一律不进源码树。
@@ -98,9 +85,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
-            // 资源收缩: res 只有 4 个小 XML, 单项收益小, 但零成本——new-shrinker
-            // 的两个实验开关(gradle.properties)早已就位, 不开启它们纯属空转。
-            // 依赖 minifyEnabled, 关闭 minify 时此项自动失效(AGP 会报错要求先开)
+            // AGP 9 默认由 R8 联合处理代码和资源收缩。
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // 有可用密钥时签名, 否则保持未签名(不阻断构建)
@@ -112,15 +97,15 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     externalNativeBuild {
         cmake {
             path("src/main/cpp/CMakeLists.txt")
         }
     }
     packaging {
+        // DEX 以未压缩方式存储，便于运行时直接从 APK 映射。
+        dex.useLegacyPackaging = false
+
         // 注意: 不能整体排除 /META-INF/**。libxposed API 102 的模块元数据
         // (java_init.list / native_init.list / module.prop / scope.list) 就放在
         // META-INF/xposed/ 下, 整体排除会让新框架认不出模块(装上后完全不生效,
@@ -155,6 +140,16 @@ android {
         checkDependencies = true
     }
     namespace = "gm.tieba.tabswitch"
+}
+
+androidComponents {
+    onVariants { variant ->
+        val variantName = variant.name
+        variant.outputs.forEach { output ->
+            // 最终版本名已包含预发布后缀，文件名供本地签名流程直接使用。
+            output.outputFileName.set(output.versionName.map { "TS_${it}_$variantName.apk" })
+        }
+    }
 }
 
 dependencies {
@@ -215,9 +210,3 @@ abstract class RestartTiebaTask : DefaultTask() {
 }
 
 tasks.register<RestartTiebaTask>("restartTieba")
-
-afterEvaluate {
-    tasks.named("installDebug").configure {
-        finalizedBy(tasks.named("restartTieba"))
-    }
-}

@@ -20,17 +20,18 @@ import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.dipToPx
-import gm.tieba.tabswitch.util.findFirstMethodByExactType
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
 import gm.tieba.tabswitch.util.getCurrentActivity
 import gm.tieba.tabswitch.util.getDialogTheme
-import gm.tieba.tabswitch.util.getObjectField
 import gm.tieba.tabswitch.util.isLightMode
 import gm.tieba.tabswitch.widget.NavigationBar
+import java.lang.reflect.Field
+import java.lang.reflect.Modifier
+import java.util.concurrent.ConcurrentHashMap
 
 class HistoryCache : XposedContext(), IHooker {
 
-    // 三字段跨线程读写(对话框主线程改写 / 历史数据灌入钩子线程读取), 必须 volatile
+    // 对话框主线程改写 / 历史数据灌入钩子线程读取, 必须 volatile
     // 保证可见性
     @Volatile
     private var mInput = ""
@@ -76,7 +77,7 @@ class HistoryCache : XposedContext(), IHooker {
         val dataMethod = historyDataMethod()
         if (dataMethod == null) {
             // 0 命中或 2+ 命中(形状漂移)都放弃: 无痕失效最难排查, 双写留痕
-            logBoth("HistoryCache: PbHistoryActivity 历史灌入方法未唯一命中(单参 List), 关键词过滤放弃")
+            logBoth("HistoryCache: PbHistoryActivity 历史灌入方法未唯一命中(void 单参 List), 关键词过滤放弃")
             return
         }
         hookBeforeMethod(dataMethod) { param ->
@@ -86,54 +87,47 @@ class HistoryCache : XposedContext(), IHooker {
             // 复制式过滤: 只保留关键词命中的历史项; 取字段异常/字段全不可读时保留该条目
             // (按下标兜底会取到 cartoonId/chapterId 等非字符串字段, 全 null 后无差别
             // 过滤会把整个历史页清成空白, 比不兜底更糟)
-            param.args[0] = historyList.filter { history ->
+            val filtered = historyList.filter { history ->
                 history == null || runCatching {
-                    val strings = arrayOf(
-                        historyTextField(history.javaClass, "forumName", history),
-                        historyTextField(history.javaClass, "threadName", history)
-                    )
-                    strings.all { it == null } ||
-                        strings.filterNotNull().any { text ->
-                            val lower = text.lowercase()
-                            keywords.any { lower.contains(it) }
-                        }
+                    val fields = textFields.getOrPut(history.javaClass) { historyTextFields(history.javaClass) }
+                    val strings = fields.mapNotNull { it.get(history) as? String }
+                    strings.isEmpty() || strings.any { text ->
+                        val lower = text.lowercase()
+                        keywords.any { lower.contains(it) }
+                    }
                 }.getOrDefault(true)
+            }
+            param.args[0] = filtered
+            logBoth("HistoryCache: ${dataMethod.name} 搜索保留 ${filtered.size}/${historyList.size}")
+        }
+    }
+
+    // 按历史项类型缓存解析结果。空列表表示字段漂移，避免向 ConcurrentHashMap 写 null。
+    private val textFields = ConcurrentHashMap<Class<*>, List<Field>>()
+
+    private fun historyTextFields(clazz: Class<*>): List<Field> {
+        // 23.1.1.0 v7d.H() 将 c/b 分别序列化为 forum_name/thread_name。
+        // 22.15.5.0、23.0.1.0 仍用 PbHistoryData 明文字段，不能在任意类型上猜短名。
+        val names = if (clazz.name == "com.baidu.tieba.v7d") {
+            listOf("c", "b")
+        } else {
+            listOf("forumName", "threadName")
+        }
+        return names.mapNotNull { name ->
+            runCatching { XposedHelpers.findField(clazz, name) }.getOrNull()?.takeIf {
+                it.type == String::class.java && !Modifier.isStatic(it.modifiers)
             }
         }
     }
 
-    // 历史项文本字段按类缓存(2026-12-07 写放大修复): 灌入钩子对每条历史项做
-    // 2 次按名反射 getObjectField, 数百条目即数百次现场字段查找; (类,字段名)
-    // 分桶缓存后热路径只剩 Field.get。缓存命中 null Field(解析失败)也登记,
-    // 避免漂移版本每条目重扫 declaredFields
-    private val sTextFieldCache =
-        java.util.concurrent.ConcurrentHashMap<Pair<Class<*>, String>, java.lang.reflect.Field?>()
-
-    private fun historyTextField(clazz: Class<*>, name: String, instance: Any): String? {
-        val field = sTextFieldCache.getOrPut(clazz to name) {
-            runCatching {
-                var cls: Class<*>? = clazz
-                while (cls != null && cls != Any::class.java) {
-                    try {
-                        return@runCatching cls.getDeclaredField(name).apply { isAccessible = true }
-                    } catch (ignored: NoSuchFieldException) {
-                        cls = cls.superclass
-                    }
-                }
-                null
-            }.getOrNull()
-        } ?: return null
-        return runCatching { field.get(instance) as? String }.getOrNull()
-    }
-
-    // 历史数据灌入方法解析: 单参 MutableList 且唯一时才钩, 多候选即放弃防污染
-    // (宿主若新增同形状方法如另一 setData 重载, 无守卫会把关键词过滤打在无关
-    // 方法上——守卫口径与 MsgCenterTab 的形状探测一致, 2026-12-07 补)
+    // 22.15.5.0 / 23.0.1.0 的 D0 与 23.1.1.0 的 X0 都向适配器传入列表并返回 void。
+    // 新版 R0(List) 返回 List，负责宿主自身的屏蔽逻辑，不能在该层改写历史数据。
     private fun historyDataMethod(): java.lang.reflect.Method? {
         val matches = runCatching {
             findClass("com.baidu.tieba.myCollection.history.PbHistoryActivity")
                 .declaredMethods.filter { method ->
-                    method.parameterTypes.size == 1 && method.parameterTypes[0] == MutableList::class.java
+                    !Modifier.isStatic(method.modifiers) && method.returnType == Void.TYPE &&
+                        method.parameterTypes.singleOrNull() == List::class.java
                 }
         }.getOrNull() ?: return null
         return matches.singleOrNull()?.apply { isAccessible = true }

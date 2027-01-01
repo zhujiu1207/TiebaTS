@@ -3,7 +3,8 @@ package gm.tieba.tabswitch.hooker.eliminate
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
 
-// 强力去广告: 移植 ForbidAd4TieBa(目标 22.11.1.0)的屏蔽点, 覆盖原有净化未触及的广告位:
+// 广告屏蔽(purge, 设置页显示名; 下游 hooker 键 purge_ad): 移植 ForbidAd4TieBa
+// (目标 22.11.1.0)的屏蔽点, 覆盖原有净化未触及的广告位:
 //   - 信息流广告卡片(templateKey 判定, 参照其 FeedAdHook)
 //   - 帖子页列表广告(TypeAdapter.setData 中 AdvertAppInfo 类型判定, 参照其 PostAdHook)
 //   - 帖子页广告网络请求层(PbPageRequestMessage 字段清洗 + addAdRequestMessage 禁用)
@@ -15,7 +16,8 @@ import gm.tieba.tabswitch.hooker.IHooker
 //
 // 文件结构(2026-11-17 按状态域拆分, 各模块逐字保留原文注释):
 //   PurgeAdFeedCards   信息流广告卡片 + 模板键诊断日志(seenTemplateKeys/线程池缓存)
-//   PurgeAdPostPage    帖子页列表广告 + 网络请求层(首楼类/getType 方法/广告类型缓存)
+//   PurgeAdPostPage    帖子页列表广告 + 评论区灌入两腿广告过滤(submitList/O) +
+//                      网络请求层(首楼类/getType 方法/广告类型缓存)
 //   PurgeAdPbInsert    Pb 渲染前广告插入/首楼推荐/掉落红包动画(无状态)
 //   PurgeAdForum       吧页推广 + 游戏悬浮条 + 首页搜索框推广词(字段/搜索框缓存)
 //   PurgeAdStrategy    广告策略层 + 广告 SDK 初始化阻断(无状态)
@@ -33,20 +35,24 @@ class PurgeAd : XposedContext(), IHooker {
     override fun hook() {
         PurgeAdFeedCards.blockFeedAdCards(::isAdKey)
         PurgeAdPostPage.blockPostPageAds()
+        PurgeAdPostPage.blockCommentCards(::isAdKey)
         PurgeAdPostPage.blockPbAdRequest()
         PurgeAdPbInsert.blockPbEarlyAdInsert()
         PurgeAdPbInsert.blockPbFirstFloorRecommend()
         PurgeAdPbInsert.blockPbFallingAd()
         PurgeAdForum.blockForumPageAds()
+        // 吧页面「更多版块」区块(活动推广卡两腿): 并入广告屏蔽主开关 purge,
+        // 无独立设置项(2026-12-26 新增)
+        PurgeAdForum.blockForumAreaCards()
         PurgeAdStrategy.blockAdStrategy()
         PurgeAdForum.blockSearchBoxPromoText()
         PurgeAdStrategy.blockAdSdkInit()
         PurgeAdScoring.blockFeedScoringCards()
-        PurgeAdScoring.blockCommentScoringCard()
+        PurgeAdScoring.blockPbNpsCard()
         PurgeAdScoring.blockPbScoringComponent()
     }
 
     // 模板键是否为广告卡片
-    private fun isAdKey(key: String): Boolean =
+    internal fun isAdKey(key: String): Boolean =
         key.startsWith("ad_card_") || key.startsWith("fun_ad_card_") || key in PurgeAdKeys.AD_KEYS
 }

@@ -1,14 +1,17 @@
             (function(){
-              // 短路范围收窄(2026-11-24 真机排查): 标记只短路 observer/心跳注册,
-              // 动作扫描每轮无条件执行。此前 IIFE 整体短路时, 真机上首注入回调
-              // 即返回 true(=页面已带标记), 若标记所在 window 与真正渲染进吧内容
-              // 的文档存在分离(宿主重载文档/双文档路径), 后续注入永远短路,
-              // 内容文档永无净化——模拟器正常而真机失效的差异正落在此处。
-              // scan()/run() 自身幂等(改写覆盖式赋值+display:none), 重复执行无害
-              if(!window.__tsPurgeEnter){
-                window.__tsPurgeEnter=true;
-                __tsPurgeRegisterObserver();
+              // 同一文档共用观察器和心跳。宿主复用 window 替换文档根时立即重新挂载。
+              var root=document.documentElement;
+              if(!root)return false;
+              var previous=window.__tsPurgeEnter;
+              if(previous&&previous.root===root){
+                previous.tick();
+                return true;
               }
+              if(previous&&previous.stop)previous.stop();
+              window.__tsG0=window.__tsN0=window.__tsLastExpand=null;
+              var state={root:root,started:Date.now(),lastScan:0};
+              __tsPurgeRegisterObserver();
+              window.__tsPurgeEnter=state;
               __tsPurgeRun();
               return true;
               function dtext(el){
@@ -96,6 +99,31 @@
               // 旧版的 expandBtnExists/hideAfterForum/hideCreate 在 walk 改写之后
               // 执行, 看到的是"已改成'签'"的文本——单轮化后这些节点走改写分支
               // 不再进入收集, 结果一致
+              function updateNode(el){
+                if(el.shadowRoot){scanShadow(el.shadowRoot);}
+                var own=dtext(el);
+                if(own.indexOf('一键签到')>=0){
+                  el.textContent='签';
+                  el.style.width='34px';el.style.height='34px';el.style.minWidth='34px';
+                  el.style.borderRadius='17px';el.style.padding='0';el.style.overflow='hidden';
+                  el.style.lineHeight='31px';el.style.fontSize='14px';el.style.flex='0 0 34px';
+                  el.style.boxSizing='border-box';el.style.textAlign='center';
+                  el.style.background='#ffffff';
+                  el.style.border='1px solid #b8b8b8';
+                  el.style.color='#333333';
+                  el.style.fontWeight='normal';
+                  return null;
+                }
+                var t=own.replace(/\s+/g,'');
+                if(t==='展开'){
+                  var vr=el.getBoundingClientRect();
+                  if(vr.height>0&&window.__tsLastExpand!==el){
+                    window.__tsLastExpand=el;
+                    try{el.click();}catch(e){}
+                  }
+                }
+                return own;
+              }
               function scan(){
                 // fl 取首个 forum-list 匹配(与旧版 hideAfterForum 的
                 // querySelector 行为一致, 不加 unfold 过滤——unfold 只用于
@@ -106,27 +134,9 @@
                 var all=document.querySelectorAll('*');
                 for(var i=0;i<all.length;i++){
                   var el=all[i];
-                  if(el.shadowRoot){scanShadow(el.shadowRoot);}
-                  var own=dtext(el);
-                  if(own.indexOf('一键签到')>=0){
-                    el.textContent='签';
-                    el.style.width='34px';el.style.height='34px';el.style.minWidth='34px';
-                    el.style.borderRadius='17px';el.style.padding='0';el.style.overflow='hidden';
-                    el.style.lineHeight='31px';el.style.fontSize='14px';el.style.flex='0 0 34px';
-                    el.style.boxSizing='border-box';el.style.textAlign='center';
-                    el.style.background='#ffffff';
-                    el.style.border='1px solid #b8b8b8';
-                    el.style.color='#333333';
-                    el.style.fontWeight='normal';
-                  }else{
+                  var own=updateNode(el);
+                  if(own!==null){
                     var t=own.replace(/\s+/g,'');
-                    if(t==='展开'){
-                      var vr=el.getBoundingClientRect();
-                      if(vr.height>0&&window.__tsLastExpand!==el){
-                        window.__tsLastExpand=el;
-                        try{el.click();}catch(e){}
-                      }
-                    }
                     // 展开键存在(展开/收起)说明该区块可折叠, 必须走 unfold 门控;
                     // 关注吧不足一屏时两者都不存在, forum-list 恒为高度0的收起态
                     if(!expandBtn&&(t==='展开'||t==='收起')){expandBtn=true;}
@@ -146,25 +156,7 @@
                   var all=root.querySelectorAll('*');
                   for(var i=0;i<all.length;i++){
                     var el=all[i];
-                    if(el.shadowRoot){scanShadow(el.shadowRoot);}
-                    var own=dtext(el);
-                    if(own.indexOf('一键签到')>=0){
-                      el.textContent='签';
-                      el.style.width='34px';el.style.height='34px';el.style.minWidth='34px';
-                      el.style.borderRadius='17px';el.style.padding='0';el.style.overflow='hidden';
-                      el.style.lineHeight='31px';el.style.fontSize='14px';el.style.flex='0 0 34px';
-                      el.style.boxSizing='border-box';el.style.textAlign='center';
-                      el.style.background='#ffffff';
-                      el.style.border='1px solid #b8b8b8';
-                      el.style.color='#333333';
-                      el.style.fontWeight='normal';
-                    }else if(own.replace(/\s+/g,'')==='展开'){
-                      var vr=el.getBoundingClientRect();
-                      if(vr.height>0&&window.__tsLastExpand!==el){
-                        window.__tsLastExpand=el;
-                        try{el.click();}catch(e){}
-                      }
-                    }
+                    updateNode(el);
                   }
                 }catch(e){}
               }
@@ -175,7 +167,7 @@
               // 补拍复走全部门控复验, 门控已失效则走复位分支, 与常规轮等价;
               // 仅武装沿触发一次, 常置位期间不重复排布, 无定时器堆积
               function scheduleFastFollow(){
-                setTimeout(function(){try{run();}catch(e){}},210);
+                setTimeout(__tsPurgeRun,210);
               }
               function run(){
                 // 单轮扫描无条件先执行: 与旧版 walk() 每轮先跑一致, 签到改写与
@@ -209,10 +201,9 @@
                   window.__tsN0=null;
                 }
               }
-              // 挂到 window 上供后续每次注入直接驱动一轮扫描(见文件头短路收窄注释)
-              window.__tsPurgeRun=run;
               function __tsPurgeRun(){
-                try{run();}catch(e){}
+                if(window.__tsPurgeEnter!==state||document.documentElement!==root)return;
+                try{run();state.lastScan=Date.now();}catch(e){}
               }
               // 防抖: observer 回调只记时间戳, 150ms 尾沿后统一跑一轮 run。
               // 此前每次 DOM 变动立即 run()(最多4轮全树扫描), 而本脚本自己的
@@ -226,18 +217,18 @@
                   pending=true;
                   setTimeout(function(){
                     pending=false;
-                    run();
+                    __tsPurgeRun();
                   },150);
                 }
-                scheduleRun();
-                var lastMutation=Date.now();
-                var mo=new MutationObserver(function(){lastMutation=Date.now();scheduleRun();});
-                mo.observe(document.documentElement,{childList:true,subtree:true});
-                // 心跳兜底: 页面稳定后无DOM变动, 靠定时器驱动屏蔽判定。
-                // 仅在近期无DOM变动(变动已由observer即时处理)时以1s节奏兜底,
-                // 避免固定200ms心跳对稳定页面做每秒5轮的全树扫描
-                setInterval(function(){
-                  if(Date.now()-lastMutation>=1500){scheduleRun();}
-                },1000);
+                var mo=new MutationObserver(scheduleRun);
+                mo.observe(root,{childList:true,subtree:true,characterData:true});
+                // 保留首屏水合期的快速轮询；稳定后注入和心跳共用最近扫描时间。
+                state.tick=function(){
+                  var now=Date.now();
+                  var gap=now-state.lastScan;
+                  if(!pending&&(gap<0||gap>=(now-state.started<10000?220:950)))__tsPurgeRun();
+                };
+                var timer=setInterval(state.tick,1000);
+                state.stop=function(){mo.disconnect();clearInterval(timer);};
               }
             })();

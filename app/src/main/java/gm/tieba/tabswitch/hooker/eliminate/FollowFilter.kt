@@ -180,7 +180,7 @@ class FollowFilter : XposedContext(), IHooker {
         return homeAdapterClass?.isInstance(adapter) ?: false
     }
 
-    // 模板卡参数载体(22.12=mr9/us9, 22.13=ds9/lt9): f() 与 c().a() 两个槽位, 取 forum_name
+    // 模板卡参数载体(22.12=mr9/us9, 22.13=lt9): f() 与 c().a() 两个槽位, 取 forum_name
     // (类名随版本轮换, 解析共享于 CardParamsApi; resolveMr9 转发包装已内联, 2026-12-07)
 
     private fun cardForumName(item: Any): String? {

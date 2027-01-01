@@ -247,7 +247,11 @@ class OriginSrc : XposedContext(), IHooker {
                         "com.baidu.tbadk.coreExtra.view.ImageUrlData", sClassLoader
                     )
                     val showFlag = XposedHelpers.findField(assistDataClass, "mIsShowOrigonButton")
-                    hookBeforeMethod(urlDragClass, "e0") { param ->
+                    // 23.1.1.0 f0() 通过 X() 判断原图按钮；同名 e0() 已改为渲染图片标签。
+        val menu = listOf("f0", "e0").firstNotNullOf { name ->
+            XposedHelpers.findMethodExactIfExists(urlDragClass, name)?.takeIf { it.returnType == Void.TYPE }
+        }
+        hookBeforeMethod(menu) { param ->
                         guard("hide_origin_btn") {
                             val assist = XposedHelpers.getObjectField(param.thisObject, "K")
                                 as? Any ?: return@guard
@@ -304,6 +308,8 @@ private val PB_VIEWER_URL_CLASS_CANDIDATES = listOf(
     // 旧名(如 22.15.5.0 的 eke)被宿主回收复用为
     // 无关节点时, 类存在但 c(PbContent) 已不存在,
     // findAndHookMethod 按参数精确匹配自动落空到下一候选
+    // 23.1.1.0 bpe 保留 a(PostData,int) 与 c(PbContent)。
+    "com.baidu.tieba.bpe",
     "com.baidu.tieba.kpe",
     "com.baidu.tieba.eke",
     "com.baidu.tieba.l8e",

@@ -61,12 +61,6 @@ class Purge : XposedContext(), IHooker, Obfuscated {
     // 尺寸占位(测量/布局链不检查 visibility), 留"高度固定随滚动"的整卡空槽
     private val sLiveZeroedHeights = java.util.WeakHashMap<android.view.View, Int>()
 
-    // sideway_card 取值方法缓存收敛到 Fs9Api.firstStringMethod(2026-12-07:
-    // 与 PurgeAdFeedCards.fallbackKeyMethods 单点化, CHM+哨兵免锁形态;
-    // 调用点 551 行 sidewayMethod(feed.javaClass) 同步改写)
-    private fun sidewayMethod(clazz: Class<*>): java.lang.reflect.Method? =
-        Fs9Api.firstStringMethod(clazz)
-
     // 中段注册点逐项隔离: 任一注册点抛异常(类名/签名随宿主版本漂移)只损失该功能
     // 点; hooker 级 catch 只兜崩溃不补注册, 不隔离时一个点漂移会让 hook() 其后的
     // 全部净化钩子静默不注册。失败双写日志便于反馈排查
@@ -545,20 +539,19 @@ class Purge : XposedContext(), IHooker, Obfuscated {
             }
         }
 
-        // 你可能感兴趣的人
+        // 独立 hook setList 再复制会丢失吧内模型列表，后续增删无法同步。
+        // 吧内 P/R/L 只在首个入口过滤，其它适配器沿用原来的 setList 范围。
         hookSafely("你可能感兴趣的人") {
-            hookBeforeMethod(
-                "com.baidu.tieba.feed.list.TemplateAdapter",
-                "setList", MutableList::class.java
-            ) { param ->
-                // 复制式过滤: 不原地 removeIf(入参可能为不可变列表, removeIf 抛异常会击穿宿主)
-                val feedList = param.args[0] as? List<*> ?: return@hookBeforeMethod
-                param.args[0] = feedList.filter { feed ->
-                    feed == null || runCatching {
-                        val md = sidewayMethod(feed.javaClass)
+            FeedListPipeline.register { list, owner, entry ->
+                if (list == null || (entry != "setList" && owner?.javaClass?.name != PostFilterPage.FORUM_ADAPTER)) {
+                    return@register list
+                }
+                Fs9Api.filterCopy(list) { feed ->
+                    feed != null && runCatching {
+                        val md = Fs9Api.firstStringMethod(feed.javaClass)
                         val type = md?.let { XposedHelpers.callMethod(feed, it.name) }
-                        "sideway_card" != type
-                    }.getOrDefault(true)
+                        type == "sideway_card"
+                    }.getOrDefault(false)
                 }
             }
         }
@@ -762,7 +755,8 @@ class Purge : XposedContext(), IHooker, Obfuscated {
         // layout 下发): 模板卡体系里卡片键为 feed_banner(合成卡内嵌载荷, 卡工厂
         // ao9 构造 vd9), 与其它 PostFilter 同走 FeedListPipeline 按键过滤——
         // 独立模板卡命中移除条目, 合成卡(common_card/stagger_card)载荷内嵌
-        // feed_banner 时整帖移除(合成卡本身还承载其它内容时保留, 见载荷扫描)
+        // feed_banner 时整帖移除(无"承载其它内容则保留"分支——payloadHasKey
+        // 命中即删整帖, 与其它 PostFilter 同口径)
         hookSafely("运营活动横幅卡") {
             FeedListPipeline.register { list, _, _ -> filterBannerFeedList(list) }
         }

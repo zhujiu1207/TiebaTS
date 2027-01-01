@@ -64,6 +64,7 @@ object Logger {
                     // SP 键被以非 Boolean 类型写入: 按关闭处理
                     false
                 }
+                runCatching { JankMonitor.setEnabled(sEnabledCache == true) }
             }
         }
 
@@ -211,12 +212,13 @@ object Logger {
     private val sDroppedLogLines = java.util.concurrent.atomic.AtomicLong()
 
     private fun enqueue(line: String) {
+        writer.value
         if (!sLogQueue.offer(line)) {
             sDroppedLogLines.incrementAndGet()
         }
     }
 
-    init {
+    private val writer = lazy {
         Thread({
             while (true) {
                 try {

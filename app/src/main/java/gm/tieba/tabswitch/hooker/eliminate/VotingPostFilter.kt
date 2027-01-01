@@ -1,6 +1,7 @@
 package gm.tieba.tabswitch.hooker.eliminate
 
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.dao.PostFilterSetting
 import gm.tieba.tabswitch.hooker.IHooker
 
 // 屏蔽首页投票贴, 移植自 ForbidAd4TieBa 的"屏蔽投票帖"(custom_post_filter.vote):
@@ -22,18 +23,17 @@ import gm.tieba.tabswitch.hooker.IHooker
 // 不读 card_type, 不会与热点过滤交叉。
 class VotingPostFilter : XposedContext(), IHooker {
 
-    override fun key(): String {
-        return "purge_vote_post"
-    }
+    private val setting = PostFilterSetting.VOTE
+    override fun key(): String = setting.key
 
     override fun hook() {
         // 列表入口 hook 统一走 FeedListPipeline(单 hook 多阶段链), 此处只注册阶段。
         // innerList 门控整列表置空(与 ScorePostFilter 口径一致): 外层入口命中投票键时
         // 仅移除条目, 防未知形态把整页清空。setList 同时被 FeedTemplateAdapter.P/R
         // 转调(外层二跳), 需 owner 结构判定纠偏, 见 Fs9Api.isOuterFeedAdapter
-        FeedListPipeline.register { list, owner, entry ->
+        FeedListPipeline.registerPostFilter(setting) { list, owner, entry ->
             Fs9Api.filterTemplateList(
-                list, entry == "setList" && !Fs9Api.isOuterFeedAdapter(owner), spec
+                list, Fs9Api.isInnerList(owner, entry), spec
             )
         }
     }
@@ -43,7 +43,9 @@ class VotingPostFilter : XposedContext(), IHooker {
     // e0a 注册表同位)。两个键均为内层可渲染分段, 命中即允许内层整列表置空
     private val VOTE_TEMPLATE_KEYS = setOf("card_vote", "card_multi_vote")
 
-    private val spec = Fs9Api.TemplateFilterSpec(
+    internal val spec = Fs9Api.TemplateFilterSpec(
+        flatPosts = true,
+        payloadCheckAllOuter = true,
         dropKeys = VOTE_TEMPLATE_KEYS,
         innerKeys = VOTE_TEMPLATE_KEYS,
         payloadPredicate = { payload -> Fs9Api.payloadHasKey(payload, VOTE_TEMPLATE_KEYS) },

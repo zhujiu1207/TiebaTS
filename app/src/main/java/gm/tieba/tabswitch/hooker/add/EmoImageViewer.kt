@@ -33,9 +33,9 @@ import gm.tieba.tabswitch.util.getCurrentActivity
  * == 表情识别(tag 资源 id 轮换链, 候选表新名置首) ==
  * 表情信息存 view tag, tag 的 id 资源无真名(arsc 混淆, getIdentifier 不可用),
  * 数值逐版本轮换。两类表情 tag:
- * - 野表情(meme): 0x7f092695(23.0.1.0) → 0x7f092665(22.15.5.0) → 0x7f092651(22.15.1.1),
+ * - 野表情(meme): 0x7f0923d2(23.1.1.0 wld) → 0x7f092695(23.0.1.0) → 0x7f092665(22.15.5.0) → 0x7f092651(22.15.1.1),
  *   值 TbRichTextMemeInfo(类名未混淆), pic_url 在 memeInfo.pic_url;
- * - AI 表情: 0x7f092694(23.0.1.0) → 0x7f092664(22.15.5.0) → 0x7f092650(22.15.1.1),
+ * - AI 表情: 0x7f0923d1(23.1.1.0 wld) → 0x7f092694(23.0.1.0) → 0x7f092664(22.15.5.0) → 0x7f092650(22.15.1.1),
  *   值 TbRichTextImageInfo(类名未混淆, getScheme 三版本同形)。宿主对它走
  *   AI scheme 分支 → UrlManager.dealOneLink(scheme) → H5 表情面板
  *   (TBWebContainerActivity, 带"加料"按钮)——2026-12-23 上机探针实证: 带 GIF
@@ -134,12 +134,16 @@ class EmoImageViewer : XposedContext(), IHooker {
         // 被空 catch 吞掉、钩点静默失效(tbclient Builder 前科, AGENTS.md 工序第 5 条)
         val builder = findClass("$IMAGE_VIEWER_CONFIG\$Builder")
             .getDeclaredConstructor().newInstance()
-        XposedHelpers.callMethod(builder, "setData", arrayListOf(url))
-        XposedHelpers.callMethod(builder, "setIndex", 0)
-        // 广告/广播关闭: 单图表情无需广告位与图片流广播
-        XposedHelpers.callMethod(builder, "setIsShowAd", false)
-        XposedHelpers.callMethod(builder, "setNeedBroadCaset", false)
-        val config = XposedHelpers.callMethod(builder, "bulid", activity)
+        // 23.1.1.0 Builder.Q 将 a/b/k/l 分别写入 url/index/is_show_ad/need_broadcast。
+        val compact = builder.javaClass.declaredMethods.any {
+            it.name == "Q" && it.returnType.name == IMAGE_VIEWER_CONFIG &&
+                it.parameterTypes.singleOrNull() == android.content.Context::class.java
+        }
+        XposedHelpers.callMethod(builder, if (compact) "U" else "setData", arrayListOf(url))
+        XposedHelpers.callMethod(builder, if (compact) "a0" else "setIndex", 0)
+        XposedHelpers.callMethod(builder, if (compact) "i0" else "setIsShowAd", false)
+        XposedHelpers.callMethod(builder, if (compact) "l0" else "setNeedBroadCaset", false)
+        val config = XposedHelpers.callMethod(builder, if (compact) "Q" else "bulid", activity)
         val message = findClass(CUSTOM_MESSAGE_CLASS)
             .getDeclaredConstructor(Int::class.javaPrimitiveType, Any::class.java)
             .newInstance(2010000, config)
@@ -168,7 +172,7 @@ class EmoImageViewer : XposedContext(), IHooker {
         // 0x7f092665=22.15.5.0(jadx_22155origin PbFragment.java:9592)
         // 0x7f092651=22.15.1.1(jadx_2215origin PbFragment.java:8643)
         private val MEME_TAG_ID_CANDIDATES = intArrayOf(
-            0x7f092695, 0x7f092665, 0x7f092651
+            0x7f0923d2, 0x7f092695, 0x7f092665, 0x7f092651
         )
 
         // AI 表情 tag id 轮换链(候选表新名置首, 旧名保序):
@@ -176,7 +180,7 @@ class EmoImageViewer : XposedContext(), IHooker {
         // 0x7f092664=22.15.5.0(jadx_22155origin PbFragment.java 同款分支)
         // 0x7f092650=22.15.1.1(jadx_2215origin PbFragment.java 同款分支)
         private val AI_TAG_ID_CANDIDATES = intArrayOf(
-            0x7f092694, 0x7f092664, 0x7f092650
+            0x7f0923d1, 0x7f092694, 0x7f092664, 0x7f092650
         )
     }
 }

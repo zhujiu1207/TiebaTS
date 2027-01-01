@@ -5,12 +5,10 @@ import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
-import gm.tieba.tabswitch.hooker.Obfuscated
-import gm.tieba.tabswitch.hooker.deobfuscation.Matcher
 import gm.tieba.tabswitch.logBoth
 import org.json.JSONArray
 
-class PurgeMy : XposedContext(), IHooker, Obfuscated {
+class PurgeMy : XposedContext(), IHooker {
 
     companion object {
         // 新版"我的"页 AB 实验的 sid 前缀, 由服务端下发
@@ -19,10 +17,6 @@ class PurgeMy : XposedContext(), IHooker, Obfuscated {
 
     override fun key(): String {
         return "purge_my"
-    }
-
-    override fun matchers(): List<Matcher> {
-        return listOf<Matcher>()
     }
 
     // 协议字段/区块净化兜底：字段在新版本被移除或结构变化时跳过该项并记录日志，

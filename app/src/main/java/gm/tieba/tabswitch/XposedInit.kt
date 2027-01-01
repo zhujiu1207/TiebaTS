@@ -17,6 +17,7 @@ import gm.tieba.tabswitch.Constants.strings
 import gm.tieba.tabswitch.XposedContext.Companion.isNpatchTranslatedRuntime
 import gm.tieba.tabswitch.dao.AcRules
 import gm.tieba.tabswitch.dao.Adp.initializeAdp
+import gm.tieba.tabswitch.dao.PostFilterSetting
 import gm.tieba.tabswitch.dao.Preferences
 import gm.tieba.tabswitch.dao.Preferences.getAll
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
@@ -37,6 +38,7 @@ import gm.tieba.tabswitch.hooker.add.SelectClipboard
 import gm.tieba.tabswitch.hooker.add.SubPbLatestSort
 import gm.tieba.tabswitch.hooker.add.ThreadSnapshot
 import gm.tieba.tabswitch.hooker.add.CustomFontSize
+import gm.tieba.tabswitch.hooker.add.PbWebFirstFloor
 import gm.tieba.tabswitch.hooker.add.DarkSplash
 import gm.tieba.tabswitch.hooker.auto.AutoOpenSign
 import gm.tieba.tabswitch.hooker.auto.AutoSign
@@ -77,6 +79,7 @@ import gm.tieba.tabswitch.hooker.eliminate.RecommendForumFilter
 import gm.tieba.tabswitch.hooker.eliminate.HomeTopBar
 import gm.tieba.tabswitch.hooker.eliminate.HomeTopTab
 import gm.tieba.tabswitch.hooker.eliminate.MsgCenterPurge
+import gm.tieba.tabswitch.hooker.eliminate.PostFilterPage
 import gm.tieba.tabswitch.hooker.eliminate.Purge
 import gm.tieba.tabswitch.hooker.eliminate.PurgeAd
 import gm.tieba.tabswitch.hooker.eliminate.PurgeYunDialog
@@ -333,14 +336,11 @@ class XposedInit : XposedContext() {
         }
         Logger.log("NPSComponentFactory ${if (mAppComponentFactory != null) "OK" else "MISSING(degraded)"}")
 
-        // For some reason certain flutter page will not load in LSPatch unless we manually load the flutter plugin
-        // 注册动作本身也要防护: 宿主移除/改名 FlutterPluginManager 时 findAndHookMethod
-        // 抛 ClassNotFoundError 会中断 handleLoadPackage, 整个模块(含后续全部初始化)失效;
-        // 该 workaround 仅 LSPatch 需要, 失败降级跳过即可
+        // 23.1.1.0 主包已移除 Flutter 插件桥。仅在有桥的宿主上补做 LSPatch 加载。
         try {
-            hookAfterMethod(
-                "com.baidu.tieba.flutter.FlutterPluginManager",
-                "invokePlugin", "com.baidu.nps.main.invoke.IInvokeCallback"
+            val flutter = XposedHelpers.findClassIfExists("com.baidu.tieba.flutter.FlutterPluginManager", sClassLoader)
+            if (flutter != null) hookAfterMethod(
+                flutter, "invokePlugin", "com.baidu.nps.main.invoke.IInvokeCallback"
             ) { param ->
                 try {
                     val npsManager = XposedHelpers.callStaticMethod(
@@ -384,26 +384,8 @@ class XposedInit : XposedContext() {
             // 日志开关缓存失效监听: 必须在 init 后登记, 热路径 isEnabled 才能走缓存
             Logger.registerPrefsListener()
             AcRules.init(getContext())
-            // 帖子收藏快照库: 与规则库同款惰性初始化, 失败静默降级(读写点按 isReady 守卫)
+            // 快照库独立预备，首次读写会等待开库和旧数据合并完成。
             ThreadSnapshotStore.init(getContext())
-            // 一次性迁移上一代"帖子浏览缓存"库: 保留用户已有数据并合并到收藏快照库;
-            // 事务成功后删除旧库
-            ThreadSnapshotStore.migrateFromLegacy(getContext())
-            // Room 首次查询会在调用线程打开库文件并做 schema 校验: 启动路径的
-            // findMissing 必须同步等结果, 把"打开连接"部分先在后台线程预热。
-            // 预热与 findMissing 是并发启动的, 主线程若先到仍会同步承担打开开销,
-            // 用 latch 建立先后关系: findMissing 前等预热完成(有超时上限防病态
-            // 挂起), 等待的只是预热剩余时间——中间的版本查询/日志等耗时已与之重叠,
-            // 严格优于主线程从头打开
-            val roomWarmupDone = java.util.concurrent.CountDownLatch(1)
-            thread(name = "TiebaTS-RoomWarmup", isDaemon = true) {
-                try {
-                    AcRules.countAll()
-                } catch (ignored: Throwable) {
-                } finally {
-                    roomWarmupDone.countDown()
-                }
-            }
             DeobfuscationHelper.sCurrentTbVersion = getTbVersion(getContext())
             Logger.log("TB version=${DeobfuscationHelper.sCurrentTbVersion}")
             // 注册全局未捕获异常处理器: 闪退时先把崩溃堆栈写入模块日志, 再交给原处理器
@@ -496,6 +478,7 @@ class XposedInit : XposedContext() {
                 ::AutoRefresh,
                 ::LowSpecMode,
                 ::CustomFontSize,
+                ::PbWebFirstFloor,
                 ::DarkSplash
             )
             val hookers: List<IHooker> = hookerProviders.mapNotNull { provider ->
@@ -588,24 +571,21 @@ class XposedInit : XposedContext() {
                 // "版本未变"分支的唯一差异是叠加了一个反混淆确认钩子
             }
 
-            // 规则缺失查询下沉到后台线程（内含等预热）：findMissing 的结果决定后续走
-            // 补扫还是正常加载, 但"打开库文件 + 查询"不必占用主线程——这里正是宿主
-            // 冷启动最忙的窗口, 主线程只为收口等待（上限 1s, 病态挂起时放弃等待走
-            // 正常路径）。超时未完成时按"无缺失"继续: 缺失规则由 hooker 逐规则隔离
-            // 自然降级, 且补扫判据在下次启动仍会重试, 不会永久跳过自愈
+            // 规则库已打开。查询异常或限时内未完成时继续加载，留待下次启动重查。
             val ruleQueryDone = java.util.concurrent.CountDownLatch(1)
             val missingRef = arrayOfNulls<List<String>>(1)
             var ruleCountMismatch = false
             thread(name = "TiebaTS-RuleQuery", isDaemon = true) {
                 try {
-                    runCatching { roomWarmupDone.await(5, java.util.concurrent.TimeUnit.SECONDS) }
                     missingRef[0] = AcRules.findMissing(matchersList.map { it.toString() })
                     if (!missingRef[0].isNullOrEmpty()) {
                         ruleCountMismatch = !DeobfuscationHelper.ruleCountMatches(
                             DeobfuscationHelper.getRuleCount(), AcRules.countAll()
                         )
                     }
-                } catch (ignored: Throwable) {
+                } catch (tr: Throwable) {
+                    missingRef[0] = null
+                    Logger.log("规则查询失败: $tr")
                 } finally {
                     ruleQueryDone.countDown()
                 }
@@ -614,10 +594,14 @@ class XposedInit : XposedContext() {
             // 对主线程可见; 超时路径即使读到非 null 也属无同步的跨线程发布, 一律弃用
             val queryInTime = runCatching { ruleQueryDone.await(1, java.util.concurrent.TimeUnit.SECONDS) }
                 .getOrDefault(false)
-            if (!queryInTime) Logger.log("规则查询超时(>1s), 本次按无缺失继续加载")
-            // 单条 IN 查询替代约 50 次逐条全表扫
-            val lostList = if (queryInTime) missingRef[0] ?: emptyList() else emptyList()
-            Logger.log("matchers=${matchersList.size} lost=${lostList.size} lostList=$lostList")
+            val queryResult = if (queryInTime) missingRef[0] else null
+            val lostList = queryResult.orEmpty()
+            if (queryResult == null) {
+                val reason = if (queryInTime) "查询失败" else "等待超时或中断"
+                Logger.log("matchers=${matchersList.size} lost=unknown ($reason)")
+            } else {
+                Logger.log("matchers=${matchersList.size} lost=${lostList.size} lostList=$lostList")
+            }
 
             // 高于已适配区间的版本：不阻断、不提示，加载仍然有效的规则
             val isTbVersionHigher = lostList.isNotEmpty() &&
@@ -781,6 +765,9 @@ class XposedInit : XposedContext() {
             val activeHookerKeys = activePreferenceHookerKeys(getAll()).toMutableSet()
                 .apply {
                     add("ts_pref")
+                    if (CustomFontSize.KEY_SWITCH in this || "hide_pb_interact_bar" in this) {
+                        add("pb_web_first_floor")
+                    }
                     add("fragment_tab")
                     // 启动画面深色化: 行为跟随系统深色模式, 无独立开关(与原方案
                     // 一致), 始终注册。宿主侧只挂 MainTabActivity.onCreate,
@@ -796,10 +783,10 @@ class XposedInit : XposedContext() {
                     // capture/replay 回调内部按 collect_snapshot 开关门控
                     add("collect_snapshot")
                     // 顶部Tab数据层hooker: 隐藏/注入关注Tab与"隐藏顶部Tab"合并开关共用,
-                    // 始终激活(弹窗快照也依赖 i() 钩子), 行为由合并开关控制
+                    // 始终激活(弹窗快照也依赖顶栏数据源钩子), 行为由合并开关控制
                     add("home_top_tab")
                     // 首页两类屏蔽(求助贴/回复贴)共用一个hooker, 任一开启即激活
-                    if (getBoolean("purge_help_post") || getBoolean("purge_reply_post")) {
+                    if (PostFilterSetting.HELP.key in this || PostFilterSetting.REPLY.key in this) {
                         add("home_feed_filter")
                     }
                     // 顶栏隐藏游戏手柄/隐藏侧边栏/隐藏发帖(+)共用一个hooker, 任一开启即激活,
@@ -812,8 +799,8 @@ class XposedInit : XposedContext() {
                     ) {
                         add("home_top_bar")
                     }
-                    // 强力去广告与云控弹窗根源屏蔽均由"广告屏蔽"(purge)开关
-                    // 控制, 无独立设置项
+                    // 广告屏蔽(purge)同时管辖 PurgeAd(键 purge_ad, 广告卡/评论区两腿/
+                    // 请求层等)与云控弹窗根源屏蔽(purge_yun_dialog), 无独立设置项
                     if (getBoolean("purge")) {
                         add("purge_ad")
                         add("purge_yun_dialog")
@@ -825,7 +812,10 @@ class XposedInit : XposedContext() {
                     }
                 }
 
+            // 注册条件与列表、视频视图使用同一份启动快照，翻页期间不能改变已展示的前缀。
+            PostFilterPage.captureSettings(activeHookerKeys)
             var attemptedHookerCount = 0
+            var failedHookerCount = 0
             hookers.forEach { hooker ->
                 try {
                     if (activeHookerKeys.contains(hooker.key())) {
@@ -839,18 +829,20 @@ class XposedInit : XposedContext() {
                     Logger.logHookAudit(hooker.key(), false, tr.toString())
                     Logger.log(tr)
                     XposedBridge.log(tr)
-                    exceptions[hooker.key()] = tr
+                    failedHookerCount++
+                    val first = exceptions[hooker.key()]
+                    if (first == null) exceptions[hooker.key()] = tr
+                    else if (first !== tr) first.addSuppressed(tr)
                 }
             }
-            val successfulHookerCount = attemptedHookerCount - exceptions.size
-            Logger.log("all hookers done, 成功=$successfulHookerCount 失败=${exceptions.size}")
+            val successfulHookerCount = attemptedHookerCount - failedHookerCount
+            Logger.log("all hookers done, 成功=$successfulHookerCount 失败=$failedHookerCount")
             if (exceptions.isNotEmpty()) {
                 Logger.log("失败明细: ${exceptions.entries.joinToString { "${it.key} -> ${it.value}" }}")
             }
-            // 主线程卡顿看门狗: 卡顿自动采样堆栈写入模块日志(日志开关关闭时只算不写)
+            // 仅在运行日志开启时投递探针，后续由偏好监听器同步启停。
             try {
-                gm.tieba.tabswitch.util.JankMonitor.start()
-                Logger.log("JankMonitor started")
+                gm.tieba.tabswitch.util.JankMonitor.setEnabled(Logger.isEnabled())
             } catch (tr: Throwable) {
                 Logger.log("JankMonitor start failed: $tr")
             }

@@ -2,6 +2,7 @@ package gm.tieba.tabswitch.hooker.eliminate
 
 import android.text.SpannableStringBuilder
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.dao.PostFilterSetting
 import gm.tieba.tabswitch.hooker.IHooker
 
 // 屏蔽首页抽奖贴。判定证据链(2026-12-24 上机取证, 探针 B/C 实测 23.0.1.0):
@@ -24,18 +25,17 @@ import gm.tieba.tabswitch.hooker.IHooker
 // 前缀; 正文/摘要不参与匹配, 用户自发的抽奖讨论帖(标题不含前缀)不命中。
 class LotteryPostFilter : XposedContext(), IHooker {
 
-    override fun key(): String {
-        return "purge_lottery_post"
-    }
+    private val setting = PostFilterSetting.LOTTERY
+    override fun key(): String = setting.key
 
     override fun hook() {
         // 列表入口 hook 统一走 FeedListPipeline(单 hook 多阶段链), 此处只注册阶段。
         // innerList 门控整列表置空(与 Score/GamePromo 口径一致): 外层入口命中时
         // 仅移除条目, 防未知形态把整页清空。setList 同时被 FeedTemplateAdapter.P/R
         // 转调(外层二跳), 需 owner 结构判定纠偏, 见 Fs9Api.isOuterFeedAdapter
-        FeedListPipeline.register { list, owner, entry ->
+        FeedListPipeline.registerPostFilter(setting) { list, owner, entry ->
             Fs9Api.filterTemplateList(
-                list, entry == "setList" && !Fs9Api.isOuterFeedAdapter(owner), spec
+                list, Fs9Api.isInnerList(owner, entry), spec
             )
         }
     }
@@ -43,7 +43,7 @@ class LotteryPostFilter : XposedContext(), IHooker {
     // 抽奖文案统一特征: 服务端四态标签(进行中/未开始/已关闭/已结束)共享"抽奖"字样
     private val LOTTERY_TEXT_PREFIX = "抽奖"
 
-    private val spec = Fs9Api.TemplateFilterSpec(
+    internal val spec = Fs9Api.TemplateFilterSpec(
         dropKeys = emptySet(),
         payloadPredicate = { payload -> payloadHasLotteryTag(payload) },
         payloadCheckAllOuter = true,

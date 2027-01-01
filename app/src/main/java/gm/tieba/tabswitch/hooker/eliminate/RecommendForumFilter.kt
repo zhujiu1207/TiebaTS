@@ -16,8 +16,9 @@ import java.lang.reflect.Modifier
 // (无返回值、单参数、参数为 com.baidu.tieba.* 类)取 State 类, 在其中找
 // "无参且返回类型同时是 State 字段类型"的方法, 且返回类型恰好只有 1 个
 // List 实例字段, 结构唯一匹配才启用。
-// 列表入口为 FeedTemplateAdapter L/P/R + TemplateAdapter.setList(未挂
-// HomeTemplateAdapter g0/j0 兜底, 与 HotPostFilter 的双兜底入口不同),
+// 列表入口统一经 FeedListPipeline(注册阶段随管线在 FeedTemplateAdapter L/P/R、
+// TemplateAdapter.setList 及 HomeTemplateAdapter g0/j0 兜底入口同链执行,
+// 原"未挂 g0/j0"的独立 hook 口径已随 2026-12-07 管线收编闭合),
 // 卡片键取模板卡数据项接口 (22.12=nt9/fs9, 22.13=eu9) 的 b()。
 class RecommendForumFilter : XposedContext(), IHooker {
 

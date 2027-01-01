@@ -78,7 +78,7 @@ class HotPostFilter : XposedContext(), IHooker {
     private fun resolveListFields(clazz: Class<*>): List<Field> =
         Fs9Api.resolveListFields(clazz)
 
-    // 卡参数接口(22.12=mr9/us9, 22.13=ds9/lt9): f()=信息Map, c()=qi9/zh9 参数载体(a()=Map); 贴吧以其中的
+    // 卡参数接口(22.12=mr9/us9, 22.13=lt9): f()=信息Map, c()=qi9/zh9 参数载体(a()=Map); 贴吧以其中的
     // card_type 区分热点话题卡(xp9.c/d)。类名随版本轮换, 解析共享于 CardParamsApi
     private fun resolveMr9(): Boolean = CardParamsApi.resolve()
 
@@ -202,16 +202,13 @@ class HotPostFilter : XposedContext(), IHooker {
     // 完整目的地, 卡内正文/头像等普通 http 字段不会误伤
     private fun hasHotTopicSchema(obj: Any?): Boolean {
         if (obj == null) return false
-        // per-pass memo(机制同 Fs9Api.PassMemo/GameExtMemo): 管线一轮内同一载荷/
+        // per-pass memo(机制同 Fs9Api.PassMemo): 管线一轮内同一载荷/
         // 内层元素会被 payloadHasHotCard 双路重复送进来(载荷自身判定 + 内层元素
         // 判定), 每次 String 字段全扫 + 逐值 URI 构造是 O(字段数) 反射; 判定结果
         // 对同一对象在一代内恒定(只读), 含 false 负结果一并缓存
-        val memo = sSchemaMemo.get()!!.also { it.maybeReset(Fs9Api.currentPassGeneration()) }
-        // get 返回 Boolean?(未命中为 null): containsKey 恒返回非 null Boolean,
-        // 用它走 ?.let 会在命中与否的两种情况下都提前 return——检测与负缓存
-        // 写入(下方 241 行)整体不可达, 判定恒为 false, 热点贴屏蔽静默失效
-        // (2026-11-29 编译零警告门发现, 该形态随 v5.3.1 的 memo 引入)
-        memo.results[obj]?.let { return it }
+        val topics = Fs9Api.currentPass()?.hotTopics
+        // false 也是有效缓存，仅 null 表示未命中。
+        topics?.get(obj)?.let { return it }
         val result = runCatching {
             for (field in resolveStringFields(obj.javaClass)) {
                 val value = field.get(obj) as? String ?: continue
@@ -219,25 +216,8 @@ class HotPostFilter : XposedContext(), IHooker {
             }
             false
         }.getOrDefault(false)
-        memo.results[obj] = result
+        topics?.put(obj, result)
         return result
-    }
-
-    // hasHotTopicSchema 的 per-pass memo(含 false 负缓存)
-    private class SchemaMemo {
-        var generation = -1L
-        val results = java.util.IdentityHashMap<Any, Boolean>()
-
-        fun maybeReset(current: Long) {
-            if (generation != current) {
-                generation = current
-                results.clear()
-            }
-        }
-    }
-
-    private val sSchemaMemo = object : ThreadLocal<SchemaMemo>() {
-        override fun initialValue(): SchemaMemo = SchemaMemo()
     }
 
     // 从对象上提取 card_type 的取值器列表: 对象自身无参 Map 方法 + 其对象字段

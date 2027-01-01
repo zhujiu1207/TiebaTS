@@ -24,15 +24,26 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
         return "fragment_tab"
     }
 
+    // 23.1.1.0 hwf.R 遍历 yg7，通过 b() 取 zg7 后交给 J 初始化，E 创建发帖槽位。
+    private val obfuscatedTabs by lazy {
+        val delegate = XposedHelpers.findClassIfExists(
+            "com.baidu.tieba.write.bottomButton.WriteThreadDelegateStatic", sClassLoader
+        )
+        delegate?.superclass?.name == "com.baidu.tieba.yg7" &&
+            XposedHelpers.findMethodExactIfExists(delegate, "a")?.returnType?.name == "com.baidu.tieba.zg7"
+    }
+    private val createStructure: String
+        get() = if (obfuscatedTabs) "a" else "createFragmentTabStructure"
+
     override fun matchers(): List<Matcher> {
         return listOf(
             StringMatcher("has_show_message_tab_tips"),
             SmaliMatcher("Lcom/airbnb/lottie/LottieAnimationView;->setImageResource(I)V").apply {
                 classMatcher = ClassMatcher.create().usingStrings("has_show_message_tab_tips")
             },
-            // 22.11+ 底栏小卖部 delegate (混淆类): 类内唯一组合特征为
-            // 字符串 "retailStore" + 未混淆方法 createFragmentTabStructure
-            MethodNameMatcher("createFragmentTabStructure", "retail_store_delegate").apply {
+            // 小卖部 delegate 同时包含 retailStore 配置和 MainTabCommonIndicator 类型检查。
+            // 23.1.1.0 kbf.a() 仍以 retailStore 取配置，返回 type=5 的结构。
+            MethodNameMatcher(createStructure, "retail_store_delegate").apply {
                 classMatcher = ClassMatcher.create().usingStrings(
                     "retailStore",
                     "null cannot be cast to non-null type com.baidu.tbadk.mainTab.MainTabCommonIndicator"
@@ -43,6 +54,8 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
     }
 
     override fun hook() {
+        val delegateName = if (obfuscatedTabs) "com.baidu.tieba.yg7" else "com.baidu.tbadk.mainTab.FragmentDelegate"
+        val structureName = if (obfuscatedTabs) "com.baidu.tieba.zg7" else "com.baidu.tbadk.mainTab.FragmentTabStructure"
         // 22.11+: 发帖入口由底栏Tab改为首页顶栏右上角"+"按钮, 隐藏发帖时同步隐藏
         if (getBoolean("write_thread")) {
             hideHomeWriteButton()
@@ -61,10 +74,10 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
             // 23.0.0.2=xbf 均继承 FragmentDelegate，无参 createFragmentTabStructure
             // 创建小卖部页(type=5)。
             runCatching {
-                val delegate = findClass("com.baidu.tbadk.mainTab.FragmentDelegate")
-                val structure = findClass("com.baidu.tbadk.mainTab.FragmentTabStructure")
+                val delegate = findClass(delegateName)
+                val structure = findClass(structureName)
                 val fallback = listOf(
-                    "com.baidu.tieba.xbf", "com.baidu.tieba.k6f",
+                    "com.baidu.tieba.kbf", "com.baidu.tieba.xbf", "com.baidu.tieba.k6f",
                     "com.baidu.tieba.lue",
                     "com.baidu.tieba.zse", "com.baidu.tieba.sqe",
                     "com.baidu.tieba.loe"
@@ -72,13 +85,13 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                     runCatching {
                         val candidate = findClass(name)
                         delegate.isAssignableFrom(candidate) &&
-                            candidate.getDeclaredMethod("createFragmentTabStructure").returnType == structure
+                            candidate.getDeclaredMethod(createStructure).returnType == structure
                     }.getOrDefault(false)
                 }
                 if (fallback != null) {
                     retailStoreDelegateClass = fallback
                 } else {
-                    logBoth("FragmentTab: 22.12+ 小卖部兜底类 xbf/k6f/lue/zse/sqe/loe 形态漂移, 放弃绑定")
+                    logBoth("FragmentTab: 22.12+ 小卖部兜底类 kbf/k6f/lue/zse/sqe/loe 形态漂移, 放弃绑定")
                 }
             }.onFailure {
                 logBoth("FragmentTab: 22.12+ 小卖部兜底类不存在 -- ${it.javaClass.simpleName}")
@@ -208,13 +221,13 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                 // 槽位短路块(write_thread)与选中态补设块各自独立隔离,
                 // 判定只做一次, 两钩点永远同代
                 val structureClass = runCatching {
-                    findClass("com.baidu.tbadk.mainTab.FragmentTabStructure")
+                    findClass(structureName)
                 }.getOrNull()
                 val indicatorClass = runCatching {
                     findClass("com.baidu.tbadk.mainTab.TbFragmentTabIndicator")
                 }.getOrNull()
                 val delegateClass = runCatching {
-                    findClass("com.baidu.tbadk.mainTab.FragmentDelegate")
+                    findClass(delegateName)
                 }.getOrNull()
                 // 任一签名类缺失(理论上不可能, 均为未混淆稳定类)时按旧代处理:
                 // 旧代探测失败仅损失槽位短路/选中态补设两点, 与此前行为一致
@@ -312,8 +325,8 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                     // 必非空(空类会落入 else 分支按 "D" 处理), 非空断言安全; 旧代
                     // 且类缺失时 findClass 重试失败会抛错由本 runCatching 隔离
                     hookAfterMethod(controllerClass, perTabMethodName,
-                        delegateClass ?: findClass("com.baidu.tbadk.mainTab.FragmentDelegate"),
-                        structureClass ?: findClass("com.baidu.tbadk.mainTab.FragmentTabStructure"),
+                        delegateClass ?: findClass(delegateName),
+                        structureClass ?: findClass(structureName),
                         indicatorClass ?: findClass("com.baidu.tbadk.mainTab.TbFragmentTabIndicator")
                     ) { param ->
                         if (!mPendingHomeSelectedFix) {
@@ -423,7 +436,7 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                                 //    幂等性: 监听器链各步均为重置+重载语义, 重复派发无害。
                                 //    注意 2016008 是网络请求, 依赖登录态(BDUSS)就绪, 固定
                                 //    延迟只覆盖大多数场景; 打开聊天页时的精准兜底见下方
-                                //    g0() hook(登录态此时必然就绪)
+                                //    聊天页的消息列表请求钩点
                                 android.os.Handler(android.os.Looper.getMainLooper())
                                     .postDelayed({
                                         runCatching {
@@ -451,13 +464,13 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                         logBoth("FragmentTab: IM 启动链前置初始化注册失败 -- $it")
                     }
 
-                    // 打开聊天页时的精准兜底: MsgChatCenterSliceView.g0() 是聊天页拉会话
-                    // 的唯一入口(sendMessage(new RequestMemoryListMessage(1))), 请求经
+                    // 打开聊天页时的精准兜底: MsgChatCenterSliceView 发起聊天页会话请求
+                    // (sendMessage(new RequestMemoryListMessage(1)))，请求经
                     // ImMemoryCacheRegister 的 d 任务(2016007)从内存管理类(22.15=gpb)
                     // 的内存列表取数——若启动期的 2005018 补派发时机不佳(登录态未就绪,
                     // 2016008 网络请求静默失败), 内存库为空则列表恒空。此处在该入口前
                     // 检查 z()(内存库加载完成标志), 未加载则先补调 q().y()(发起 2016008
-                    // 网络拉取), 完成后 g0() 原逻辑发的请求自然拿到数据; 若响应尚未返回
+                    // 网络拉取), 完成后原逻辑发的请求自然拿到数据; 若响应尚未返回
                     // 本次仍可能空, 用户下拉刷新可重拉。y() 自身幂等(a 标志重置+重新
                     // 请求), 重复调用无害。
                     // 内存管理类名随版本轮换(22.11=glb/22.12=rmb/22.13=nmb/22.14=fob/
@@ -468,23 +481,25 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
                     // (2026-11-25 真机"频道不显示"回归实证), 故必须校验 q/z/y 三方法齐全。
                     // 全部漂移时静默放弃(fail-open 无害: 最坏回退到宿主原生行为=首进
                     // 聊天页可能空态, 下拉刷新可恢复)。
-                    // g0 为混淆名, 按形状定位: 无参 void + 体内含 RequestMemoryListMessage
-                    // 构造(字符串不可查, 用"仅有一个无参 void 方法且类名精确匹配"约束;
-                    // 五版本 g0() 均在且同名, 形状稳定)
+                    // 23.0.1.0 的 g0() 只触发下拉刷新，实际消息请求在 k0()。
+                    // 22.15.5.0 与 23.1.1.0 均由 g0() 发出 RequestMemoryListMessage(1)。
                     runCatching {
                         val chatViewClass = findClass(
                             "com.baidu.tieba.immessagecenter.msgtab.ui.view.MsgChatCenterSliceView"
                         )
-                        val g0Method = chatViewClass.declaredMethods.firstOrNull { m ->
-                            m.name == "g0" && m.parameterTypes.isEmpty() &&
+                        val requestName = if (DeobfuscationHelper.sCurrentTbVersion == "23.0.1.0") "k0" else "g0"
+                        val requestMethod = chatViewClass.declaredMethods.firstOrNull { m ->
+                            m.name == requestName && m.parameterTypes.isEmpty() &&
                                 m.returnType == Void.TYPE
                         }
-                        if (g0Method == null) {
-                            logBoth("FragmentTab: MsgChatCenterSliceView.g0() 未定位, 聊天页兜底放弃")
+                        if (requestMethod == null) {
+                            logBoth("FragmentTab: MsgChatCenterSliceView.$requestName() 未定位, 聊天页兜底放弃")
                         } else {
-                            hookBeforeMethod(g0Method) { _ ->
+                            hookBeforeMethod(requestMethod) { _ ->
                                 runCatching {
                                     val memoryClass = listOf(
+                                        // 23.1.1.0 s7c 仍由 q() 取单例，z() 判断加载，y() 发起加载。
+                                        "com.baidu.tieba.s7c",
                                         "com.baidu.tieba.q2c", "com.baidu.tieba.mzb",
                                         "com.baidu.tieba.gpb",
                                         "com.baidu.tieba.fob",
@@ -694,8 +709,8 @@ class FragmentTab : XposedContext(), IHooker, Obfuscated {
     // 是类名之外的跨版本稳定判据; 结构获取失败按非发帖处理, 不误删其它 Tab
     private fun isWriteTabDelegate(tab: Any): Boolean {
         return runCatching {
-            val structure = XposedHelpers.callMethod(tab, "getFragmentTabStructure")
-            structure != null && XposedHelpers.getIntField(structure, "type") == 9
+            val structure = XposedHelpers.callMethod(tab, if (obfuscatedTabs) "b" else "getFragmentTabStructure")
+            structure != null && XposedHelpers.getIntField(structure, if (obfuscatedTabs) "e" else "type") == 9
         }.getOrDefault(false)
     }
 

@@ -88,6 +88,8 @@ class FreezeHotUpdate : XposedContext(), IHooker {
     // 309485 引用同位; 22.15.5.0 的 nq8 在本版消失, gh8 已同名异义为
     // BaseCardInfo 卡片类——无 g(Map), 形状过滤自动排除)
     private val OFFLINE_REPO_CLASSES = arrayOf(
+        // 23.1.1.0 xu8.o() 单例仍提供 g(Map)、l()、B()、s()。
+        "com.baidu.tieba.xu8",
         "com.baidu.tieba.es8",   // 23.0.0.2
         "com.baidu.tieba.nq8",   // 22.15.5.0
         "com.baidu.tieba.gh8",   // 22.15
@@ -149,15 +151,17 @@ class FreezeHotUpdate : XposedContext(), IHooker {
         // jbf.e(String)（abf/kf8 消费）签名不同不命中；bf.e 全工程唯一调用方
         // 是 TitanDownloadService:58。
         hookSafely("FreezeHotUpdate", "titan_requester") {
-            val titanRequesters = arrayOf("com.baidu.tieba.bf", "com.baidu.tieba.af")
-            val titanCallbacks = arrayOf("com.baidu.tieba.ye", "com.baidu.tieba.xe")
+            // 23.1.1.0 mf.e(Context,String,jf) 对应 23.0.1.0 bf.e(Context,String,ye)。
+            val titanRequesters = arrayOf("com.baidu.tieba.mf", "com.baidu.tieba.bf", "com.baidu.tieba.af")
+            val titanCallbacks = arrayOf("com.baidu.tieba.jf", "com.baidu.tieba.ye", "com.baidu.tieba.xe")
             titanRequesters.forEach { className ->
                 runCatching {
                     val clazz = findClass(className)
                     var hooked = 0
                     clazz.declaredMethods.filter { it.name == "e" }.forEach { m ->
                         val ps = m.parameterTypes
-                        if (ps.size == 3 && ps[0] == android.content.Context::class.java &&
+                        if (m.returnType == Void.TYPE && ps.size == 3 &&
+                            ps[0] == android.content.Context::class.java && ps[1] == String::class.java &&
                             titanCallbacks.any { runCatching { findClass(it) }.getOrNull() === ps[2] }
                         ) {
                             hookReplaceMethod(m) { null }
@@ -261,7 +265,7 @@ class FreezeHotUpdate : XposedContext(), IHooker {
                     val clazz = findClass(className)
                     var hooked = 0
                     clazz.declaredMethods.filter { it.name == "g" }.forEach { m ->
-                        if (m.parameterTypes.size == 1 && Map::class.java == m.parameterTypes[0]) {
+                        if (m.returnType == Void.TYPE && m.parameterTypes.singleOrNull() == Map::class.java) {
                             hookReplaceMethod(m) { null }
                             hooked++
                         }

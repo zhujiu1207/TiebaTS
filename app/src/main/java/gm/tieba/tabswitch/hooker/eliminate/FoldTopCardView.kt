@@ -79,6 +79,8 @@ class FoldTopCardView : XposedContext(), IHooker {
         // 三元组第二元素 = 控制器上的 alpha 方法名(非门面方法名; 门面 j 由
         // 消费侧按"返回类型上存在该 alpha 方法"自动选出)
         val NAV_ALPHA_ROUTES: List<Triple<String, String, String>> = listOf(
+            // 23.1.1.0 pna.j 返回 NavigationBarController，M2(float) 设置背景透明度。
+            Triple("com.baidu.tieba.pna", "M2", "23.1.1.0"),
             Triple("com.baidu.tieba.pka", "v2", "23.0.0.2"),
             Triple("com.baidu.tieba.uia", "i2", "22.15.5.0"),
             Triple("com.baidu.tieba.w8a", "f2", "22.15.0.0"),
@@ -103,26 +105,36 @@ class FoldTopCardView : XposedContext(), IHooker {
         var timeoutRunnable: Runnable? = null
     }
 
-    private fun hookBottomSheetAutoExpand() {
+    private fun findSheetClass(): Class<*>? {
         val sheetClass = try {
             findClass(SHEET_VIEW_CLASS)
         } catch (t: Throwable) {
             logBoth("FoldTopCardView: $SHEET_VIEW_CLASS not found: ${t.message}")
-            return
+            return null
         }
         if (!View::class.java.isAssignableFrom(sheetClass)) {
             logBoth("FoldTopCardView: $SHEET_VIEW_CLASS is not a View")
-            return
+            return null
         }
+        return sheetClass
+    }
+
+    // initScroll(int scrollY, boolean, Function0): NonFullWeb/FullWeb 两条布局策略的
+    // initLayoutParams 均以它做进吧初始定位(22.11-22.14 混淆名 d0/c0/d0, 按签名匹配),
+    // 是自动定位的唯一汇聚点; 用户手动展开走触摸回弹与 smoothScrollTo, 不经过它
+    private fun findInitScroll(methods: Array<Method>): List<Method> = methods.filter { method ->
+        !Modifier.isStatic(method.modifiers) &&
+                method.returnType == Void.TYPE &&
+                method.parameterTypes.size == 3 &&
+                method.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                method.parameterTypes[1] == Boolean::class.javaPrimitiveType &&
+                method.parameterTypes[2].name == "kotlin.jvm.functions.Function0"
+    }
+
+    private fun hookBottomSheetAutoExpand() {
+        val sheetClass = findSheetClass() ?: return
         val declaredMethods = sheetClass.declaredMethods
-        val initScrollCandidates = declaredMethods.filter { method ->
-            !Modifier.isStatic(method.modifiers) &&
-                    method.returnType == Void.TYPE &&
-                    method.parameterTypes.size == 3 &&
-                    method.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                    method.parameterTypes[1] == Boolean::class.javaPrimitiveType &&
-                    method.parameterTypes[2].name == "kotlin.jvm.functions.Function0"
-        }
+        val initScrollCandidates = findInitScroll(declaredMethods)
         val smoothInitCandidates = declaredMethods.filter { method ->
             !Modifier.isStatic(method.modifiers) &&
                     method.name == "getSmoothInit" &&
@@ -349,28 +361,8 @@ class FoldTopCardView : XposedContext(), IHooker {
     // ===== 22.14+ 新实现: FE 通知时序不再保证 smoothInit==2, 旧方案失效 =====
 
     private fun hookBottomSheetDirectFold() {
-        val sheetClass = try {
-            findClass(SHEET_VIEW_CLASS)
-        } catch (t: Throwable) {
-            logBoth("FoldTopCardView: $SHEET_VIEW_CLASS not found: ${t.message}")
-            return
-        }
-        if (!View::class.java.isAssignableFrom(sheetClass)) {
-            logBoth("FoldTopCardView: $SHEET_VIEW_CLASS is not a View")
-            return
-        }
-        val declaredMethods = sheetClass.declaredMethods
-        // initScroll(int scrollY, boolean, Function0): NonFullWeb/FullWeb 两条布局策略的
-        // initLayoutParams 均以它做进吧初始定位(22.11-22.14 混淆名 d0/c0/d0, 按签名匹配),
-        // 是自动定位的唯一汇聚点; 用户手动展开走触摸回弹与 smoothScrollTo, 不经过它
-        val initScrollCandidates = declaredMethods.filter { method ->
-            !Modifier.isStatic(method.modifiers) &&
-                    method.returnType == Void.TYPE &&
-                    method.parameterTypes.size == 3 &&
-                    method.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                    method.parameterTypes[1] == Boolean::class.javaPrimitiveType &&
-                    method.parameterTypes[2].name == "kotlin.jvm.functions.Function0"
-        }
+        val sheetClass = findSheetClass() ?: return
+        val initScrollCandidates = findInitScroll(sheetClass.declaredMethods)
         if (initScrollCandidates.size != 1) {
             logBoth(
                 "FoldTopCardView: TbBottomSheetView symbols mismatch " +
@@ -396,7 +388,7 @@ class FoldTopCardView : XposedContext(), IHooker {
                 // 方法"为判据选出正确的 j——比按参数/静态性筛选更可靠
                 val alphaMethodRef = facade.declaredMethods
                     .filter { method ->
-                        Modifier.isStatic(method.modifiers) &&
+                        Modifier.isStatic(method.modifiers) && method.name == "j" &&
                                 method.parameterTypes.size == 1 &&
                                 android.app.Activity::class.java.isAssignableFrom(method.parameterTypes[0]) &&
                                 method.returnType != Void.TYPE

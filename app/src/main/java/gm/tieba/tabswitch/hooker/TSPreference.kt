@@ -19,6 +19,7 @@ import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.BuildConfig
 import gm.tieba.tabswitch.Constants.strings
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.dao.PostFilterSetting
 import gm.tieba.tabswitch.dao.Preferences.getAll
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
 import gm.tieba.tabswitch.dao.Preferences.getString
@@ -29,7 +30,7 @@ import gm.tieba.tabswitch.dao.Preferences.putBoolean
 import gm.tieba.tabswitch.dao.Preferences.putString
 import gm.tieba.tabswitch.dao.Preferences.putEULAAccepted
 import gm.tieba.tabswitch.dao.SettingsBackup
-import gm.tieba.tabswitch.dao.CollectionSnapshotCodec
+import gm.tieba.tabswitch.dao.SnapshotImport
 import gm.tieba.tabswitch.hooker.TSPreferenceHelper.PreferenceLayout
 import gm.tieba.tabswitch.hooker.TSPreferenceHelper.SwitchButtonHolder
 import gm.tieba.tabswitch.dao.ThreadSnapshotStore
@@ -37,7 +38,6 @@ import gm.tieba.tabswitch.hooker.TSPreferenceHelper.createButton
 import gm.tieba.tabswitch.hooker.add.CustomFontSize
 import gm.tieba.tabswitch.hooker.add.validImportedSnapshot
 import gm.tieba.tabswitch.hooker.deobfuscation.DeobfuscationHelper.getTbVersion
-import gm.tieba.tabswitch.hooker.deobfuscation.Matcher
 import gm.tieba.tabswitch.hooker.eliminate.CommentToolbar
 import gm.tieba.tabswitch.hooker.eliminate.HomeTopTab
 import gm.tieba.tabswitch.util.Logger
@@ -60,15 +60,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
-class TSPreference : XposedContext(), IHooker, Obfuscated {
+class TSPreference : XposedContext(), IHooker {
 
     override fun key(): String {
         return "ts_pref"
-    }
-
-    override fun matchers(): List<Matcher> {
-        // 22.11 移除了 SecretSettingActivity，设置页改为劫持 ForbiddenForumActivity + 自建布局，不再依赖 DexKit 规则
-        return emptyList()
     }
 
     override fun hook() {
@@ -250,14 +245,11 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
     // 行内嵌套可点击 View 会与整行 OnClickListener 竞争触摸: 内层 View 自身
     // 的点击监听优先消费, 恰好实现"点文字触发入口、点行内其它区域不误触"
     // (扩展功能行等带 press 反馈触摸监听的行不冲突: 行监听只改背景色不消费事件)
-    // 返回值: 行内按钮 TextView 引用(点击回调里直接改 text 即可刷新文案),
-    // 构建失败返回 null——调用方无需再按文本前缀遍历反查(反查范式 2026-12-17
-    // 审查轮废除: 引用在创建处即可交出, 无需 diff 注释里"难以反查"的绕路)
-    private fun addInlineRowButton(activity: Activity, row: ViewGroup, text: String, onClick: () -> Unit): android.widget.TextView? {
-        return try {
+    // 点击回调直接拿到按钮，切换子开关时可原地刷新文案。
+    private fun addInlineRowButton(activity: Activity, row: ViewGroup, text: String, onClick: (TextView) -> Unit) {
+        try {
             // 行 LinearLayout 的首个 child = weight=1 标题区(文本变化时宽度自适应)
-            if (row.childCount < 1) return null
-            val titleArea = row.getChildAt(0) as? ViewGroup ?: return null
+            val titleArea = row.getChildAt(0) as? ViewGroup ?: return
             // 色名兜底: CAM_X0302(#4070FF)=宿主标准主题蓝, 深色模式经皮肤系统
             // 自动切换; 此前 CAM_X0195 宿主资源表不存在(NotFoundException 被外层
             // catch 吞掉导致按钮整体消失), CAM_X0108 实际是灰(#8f8e94)。
@@ -267,7 +259,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             } catch (ignored: Throwable) {
                 getColor("CAM_X0109")
             }
-            val inlineButton = android.widget.TextView(activity).apply {
+            val inlineButton = TextView(activity).apply {
                 this.text = text
                 textSize = 13f
                 setTextColor(btnColor)
@@ -278,25 +270,24 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
                 // 文字贴到权重区右缘 = 行内箭头/开关左侧, 即"标题与箭头之间的空白区"
                 gravity = android.view.Gravity.RIGHT or android.view.Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                setOnClickListener { _ ->
-                    onClick()
-                }
+                setOnClickListener { onClick(this) }
             }
             // 追加到标题区末尾(标题 TextView 与隐藏 ImageView 之后):
             // weight=1 吸收标题与箭头之间的全部剩余宽度
             titleArea.addView(inlineButton)
-            inlineButton
         } catch (tr: Throwable) {
             // 入口构建失败只损失该入口, 不影响设置页其余内容
             Logger.log("行内入口[$text]构建失败: $tr")
-            null
         }
     }
 
-    // 行内按钮文案: 反映 origin_src_only_wifi 当前值(2026-12-17 审查轮收敛,
-    // 与按钮构建共用此处单一来源)
-    private fun wifiGateLabel(): String =
-        "WiFi下生效：" + if (getBoolean("origin_src_only_wifi")) "开" else "关"
+    private fun addInlineSwitch(activity: Activity, row: SwitchButtonHolder, label: String, key: String) {
+        fun text() = label + if (getBoolean(key)) "：开" else "：关"
+        addInlineRowButton(activity, row.switchButton, text()) { button ->
+            putBoolean(key, !getBoolean(key))
+            button.text = text()
+        }
+    }
 
     // 调起系统文件管理器的目录选择器(SAF), 结果在 onActivityResult hook 中回调
     private fun launchLogDirPicker(activity: Activity, onPicked: (String) -> Unit) {
@@ -362,6 +353,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         activity: Activity,
         operation: String,
         work: () -> T,
+        discard: (T) -> Unit = {},
         complete: (Activity, T) -> Unit
     ) {
         val owner = WeakReference(activity)
@@ -369,10 +361,15 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             val result = runCatching(work)
             result.exceptionOrNull()?.let { Logger.log(it) }
             runOnUiThread {
-                val current = owner.get()?.takeUnless { it.isFinishing || it.isDestroyed } ?: return@runOnUiThread
+                val current = owner.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+                if (current == null) {
+                    result.onSuccess(discard)
+                    return@runOnUiThread
+                }
                 try {
                     complete(current, result.getOrThrow())
                 } catch (failure: Throwable) {
+                    result.onSuccess(discard)
                     if (result.isSuccess) Logger.log(failure)
                     showTbToast("${operation}失败: ${failure.message}", TbToast.LENGTH_SHORT)
                 }
@@ -501,17 +498,17 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
 
     // ---------- 帖子收藏快照: 快照导出/恢复 ----------
     // 与"TS设置导出/恢复"同款 SAF 范式(请求码回调注册表 + onActivityResult hook
-    // 派发), 数据编解码在 ThreadSnapshotStore/CollectionSnapshotCodec。
+    // 派发)，ZIP 归档与旧 JSON 由 SnapshotImport 统一识别。
     // 恢复为合并语义: 文件里的快照并入当前库, 已存在 tid 跳过不覆盖。
 
     // 导出/恢复入口弹窗(帖子收藏快照行的行内按钮)
     private fun showSnapshotBackupDialog(activity: Activity) {
         val alert = AlertDialog.Builder(activity, getDialogTheme(getContext()))
             .setTitle("帖子收藏快照")
-            .setItems(arrayOf("导出到文件", "从文件恢复(合并)")) { _, which ->
+            .setItems(arrayOf("导出快照（包含图片）", "导出快照（不含图片）", "从文件恢复(合并)")) { _, which ->
                 when (which) {
-                    0 -> exportSnapshot(activity)
-                    1 -> importSnapshot(activity)
+                    0, 1 -> exportSnapshot(activity, includeImages = which == 0)
+                    2 -> importSnapshot(activity)
                 }
             }
             .setNegativeButton(activity.getString(android.R.string.cancel), null)
@@ -520,17 +517,17 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         fixAlertDialogWidth(alert)
     }
 
-    private fun exportSnapshot(activity: Activity) {
+    private fun exportSnapshot(activity: Activity, includeImages: Boolean) {
         runBackup(activity, "导出", ThreadSnapshotStore::count) { current, count ->
             if (count == 0) {
                 showTbToast("暂无快照可导出", TbToast.LENGTH_SHORT)
             } else {
-                chooseSnapshotDestination(current)
+                chooseSnapshotDestination(current, includeImages)
             }
         }
     }
 
-    private fun chooseSnapshotDestination(activity: Activity) {
+    private fun chooseSnapshotDestination(activity: Activity, includeImages: Boolean) {
         sResultHandlers[activity, REQUEST_EXPORT_SNAPSHOT] = { data ->
             val uri = data?.data
             if (uri == null) {
@@ -540,7 +537,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
                     val context = getContext()
                     val pending = File.createTempFile(".ts-snapshot-", ".tmp", context.cacheDir)
                     try {
-                        val exported = pending.outputStream().use(ThreadSnapshotStore::exportAll)
+                        val exported = pending.outputStream().use { ThreadSnapshotStore.exportAll(it, includeImages) }
                         pending.inputStream().use { input ->
                             val stream = context.contentResolver.openOutputStream(uri, "wt")
                                 ?: throw IOException("打开导出文件失败")
@@ -560,9 +557,8 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             activity.startActivityForResult(
                 Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "application/json"
-                    // 收藏快照单帖可达 MB 级, 文件按名可辨内容与先后
-                    putExtra(Intent.EXTRA_TITLE, "TS_CollectionSnapshot_${backupFileStamp()}.json")
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_TITLE, "TS_CollectionSnapshot_${backupFileStamp()}.zip")
                 },
                 REQUEST_EXPORT_SNAPSHOT
             )
@@ -575,22 +571,23 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
     }
 
     private fun importSnapshot(activity: Activity) {
-        if (!ThreadSnapshotStore.isReady()) {
-            showTbToast("快照库未就绪，无法恢复", TbToast.LENGTH_SHORT)
-            return
-        }
         sResultHandlers[activity, REQUEST_IMPORT_SNAPSHOT] = { data ->
             val uri = data?.data
             if (uri == null) {
                 showTbToast("未选择文件", TbToast.LENGTH_SHORT)
             } else {
                 runBackup(activity, "读取快照", {
-                    val stream = getContext().contentResolver.openInputStream(uri)
+                    // 大包导出期间数据库可能持锁，避免在主线程等待。
+                    check(ThreadSnapshotStore.isReady()) { "快照库未就绪，无法恢复" }
+                    val context = getContext()
+                    val stream = context.contentResolver.openInputStream(uri)
                         ?: throw IOException("无法读取所选文件")
-                    stream.use { CollectionSnapshotCodec.readBackup(it, ::validImportedSnapshot) }
-                }) { current, backup ->
-                    showSnapshotRestoreConfirmDialog(current, backup.info) {
-                        runBackup(current, "恢复", { ThreadSnapshotStore.importMerge(backup) }) { _, result ->
+                    SnapshotImport.prepare(stream, context.cacheDir, ::validImportedSnapshot)
+                }, discard = SnapshotImport::close) { current, backup ->
+                    showSnapshotRestoreConfirmDialog(current, backup) {
+                        runBackup(current, "恢复", {
+                            backup.use { ThreadSnapshotStore.importMerge(it, ::validImportedSnapshot) }
+                        }) { _, result ->
                             Logger.log("快照恢复完成: 合并 ${result.merged} 条, 跳过 ${result.skipped} 条, 失败 ${result.failed} 条")
                             showTbToast(
                                 "已合并 ${result.merged} 条(跳过 ${result.skipped} 条, 失败 ${result.failed} 条)",
@@ -605,8 +602,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             activity.startActivityForResult(
                 Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    // 同设置恢复: 文件提供器对 .json 的 MIME 上报不统一, 不按 MIME
-                    // 过滤, 内容合法性由解析校验兜住
+                    // 文件提供器 MIME 上报不统一，按内容区分 ZIP 与旧版 JSON。
                     type = "*/*"
                 },
                 REQUEST_IMPORT_SNAPSHOT
@@ -621,20 +617,26 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
 
     private fun showSnapshotRestoreConfirmDialog(
         activity: Activity,
-        info: CollectionSnapshotCodec.BackupInfo,
+        backup: SnapshotImport,
         onConfirmed: () -> Unit
     ) {
+        val info = backup.info
+        var handedOff = false
         val message = buildString {
             append("备份时间：").append(info.exportTime.ifEmpty { "未知" }).append('\n')
             append("备份模块版本：").append(info.moduleVersion.ifEmpty { "未知" }).append('\n')
             append("快照条目：").append(info.count).append(" 条\n\n")
-            append("恢复将把备份中的快照合并到当前快照库（已存在的帖子不覆盖），取消收藏仍会删除对应快照。")
+            append("恢复将新增快照、补全空快照，并为正文相同的快照补齐缺失图片。已有正文和图片会保留，取消收藏仍会删除对应快照。")
         }
         val alert = AlertDialog.Builder(activity, getDialogTheme(getContext()))
             .setTitle("恢复快照")
             .setMessage(message)
             .setNegativeButton(activity.getString(android.R.string.cancel), null)
-            .setPositiveButton(activity.getString(android.R.string.ok)) { _, _ -> onConfirmed() }
+            .setPositiveButton(activity.getString(android.R.string.ok)) { _, _ ->
+                onConfirmed()
+                handedOff = true
+            }
+            .setOnDismissListener { if (!handedOff) backup.close() }
             .create()
         alert.show()
         fixAlertDialogWidth(alert)
@@ -710,26 +712,6 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
             }
         }
         preferenceLayout.addView(logSwitch)
-
-        // 低配模式: 关闭状态点击弹出配置弹窗(与"自定义评论图标"同款)自定义各子项,
-        // 开启状态点击直接关闭; 主键状态 = 任一子项开启, 由弹窗保存时统一落盘;
-        // hooker/extra/LowSpecMode 在启动时按主键决定是否注册, 已注册时改子项即时生效。
-        // 直接点按开关的拦截由 setOnButtonClickListener 的触摸转发承载
-        // (TSPreferenceHelper: 消费触摸 + ACTION_UP 转发 performClick), 无需额外处理
-        val lowSpecSwitch = SwitchButtonHolder(activity, "低配模式", "low_spec_mode", SwitchButtonHolder.TYPE_SWITCH)
-        lowSpecSwitch.setOnButtonClickListener { _ ->
-            if (getBoolean("low_spec_mode")) {
-                // 开启状态: 点击直接关闭功能, 不出弹窗
-                putBoolean("low_spec_mode", false)
-                lowSpecSwitch.turnSafely(false)
-            } else {
-                // 关闭状态: 点击出弹窗, 保存后按"任一子项开启"落盘并同步视觉
-                LowSpecMode.showConfigDialog(activity) { anyOn ->
-                    lowSpecSwitch.turnSafely(anyOn)
-                }
-            }
-        }
-        preferenceLayout.addView(lowSpecSwitch)
 
         preferenceLayout.addView(createButton(BLOCK_MENU, null, true) { _ ->
             launchProxyPage(activity, BLOCK_MENU)
@@ -808,20 +790,7 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         }
         preferenceLayout.addView(homeTopTabSwitch)
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏游戏手柄", "hide_gamepad", SwitchButtonHolder.TYPE_SWITCH))
-        // 开启时 Toast 提示局限: 服务端下发 webview_data 的帖(带"疑似含AI内容"
-        // 标记等场景)第一楼整体由 H5 渲染, 互动栏是 WebView 内 DOM, 原生钩点打不到。
-        // setOnButtonClickListener 会替换默认点击处理, 切换须在此显式做
-        // (按偏好目标态 turnOn/turnOff, 与 TYPE_SWITCH 默认处理器同口径);
-        // 仅"关→开"时补 Toast 提示
-        val hidePbInteractBar = SwitchButtonHolder(activity, "隐藏帖子互动栏", "hide_pb_interact_bar", SwitchButtonHolder.TYPE_SWITCH)
-        hidePbInteractBar.setOnButtonClickListener { _ ->
-            val turningOn = !getBoolean("hide_pb_interact_bar")
-            hidePbInteractBar.turnSafely(turningOn)
-            if (turningOn) {
-                showTbToast("注意：对疑似含AI内容帖子无效", TbToast.LENGTH_LONG)
-            }
-        }
-        preferenceLayout.addView(hidePbInteractBar)
+        preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏帖子互动栏", "hide_pb_interact_bar", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏消息页群聊横幅", "purge_chat_float", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "隐藏吧页面签到弹窗", "hide_sign_popup", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "折叠吧内置顶区", "fold_top_card_view", SwitchButtonHolder.TYPE_SWITCH))
@@ -835,6 +804,26 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         val preferenceLayout = PreferenceLayout(activity)
 
         preferenceLayout.addView(SwitchButtonHolder(activity, "一键抽奖", "one_key_lottery", SwitchButtonHolder.TYPE_SWITCH))
+
+        // 低配模式: 关闭状态点击弹出配置弹窗(与"自定义评论图标"同款)自定义各子项,
+        // 开启状态点击直接关闭; 主键状态 = 任一子项开启, 由弹窗保存时统一落盘;
+        // hooker/extra/LowSpecMode 在启动时按主键决定是否注册, 已注册时改子项即时生效。
+        // 直接点按开关的拦截由 setOnButtonClickListener 的触摸转发承载
+        // (TSPreferenceHelper: 消费触摸 + ACTION_UP 转发 performClick), 无需额外处理
+        val lowSpecSwitch = SwitchButtonHolder(activity, "低配模式", "low_spec_mode", SwitchButtonHolder.TYPE_SWITCH)
+        lowSpecSwitch.setOnButtonClickListener { _ ->
+            if (getBoolean("low_spec_mode")) {
+                // 开启状态: 点击直接关闭功能, 不出弹窗
+                putBoolean("low_spec_mode", false)
+                lowSpecSwitch.turnSafely(false)
+            } else {
+                // 关闭状态: 点击出弹窗, 保存后按"任一子项开启"落盘并同步视觉
+                LowSpecMode.showConfigDialog(activity) { anyOn ->
+                    lowSpecSwitch.turnSafely(anyOn)
+                }
+            }
+        }
+        preferenceLayout.addView(lowSpecSwitch)
 
         val autoSign = SwitchButtonHolder(activity, "自动签到", "auto_sign", SwitchButtonHolder.TYPE_SWITCH)
         autoSign.setOnButtonClickListener { _ ->
@@ -897,29 +886,20 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
         // 无需单独控制行内按钮可见性
         val originSrcButton = SwitchButtonHolder(activity, "自动查看原图", "origin_src", SwitchButtonHolder.TYPE_SWITCH)
         preferenceLayout.addView(originSrcButton)
-        // 行内"WiFi下生效"按钮: 引用由返回值直取(2026-12-17 审查轮收敛, 不再
-        // 按文本前缀遍历反查), 点击切换偏好后直接改文案。按钮引用在 lambda
-        // 之后才能赋值, 先声明可空局部再回填(Array<TextView?> 单元素即可变
-        // 持有; lambda 构建失败时为 null, 点击回调本就不会被触发)
-        // 降级语义闭环: addInlineRowButton 返回 null 意味着按钮未创建, onClick
-        // 自然不可达, wifiGateRef[0]?.text 空安全调用无实际失效路径
-        val wifiGateRef = arrayOfNulls<android.widget.TextView>(1)
-        val wifiGateButton = addInlineRowButton(activity, originSrcButton.switchButton, wifiGateLabel()) {
-            putBoolean("origin_src_only_wifi", !getBoolean("origin_src_only_wifi"))
-            wifiGateRef[0]?.text = wifiGateLabel()
-        }
-        wifiGateRef[0] = wifiGateButton
+        addInlineSwitch(activity, originSrcButton, "WiFi下生效", "origin_src_only_wifi")
 
         // 帖子收藏快照: 收藏成功时自动保存该帖首屏快照, 取消收藏自动删除对应
         // 快照(快照始终跟随收藏状态)。开启直接生效(无配置弹窗); 关闭仅停止
         // 采集与回放, 已保存数据保留(收藏数据是用户主动筛选的, 误关不应丢);
-        // 行内"导出/恢复"按钮提供快照备份的导出、合并恢复与清空。
+        // 行内"导出/恢复"按钮提供含图或不含图的导出、合并恢复。
         // hooker 按 collect_snapshot 键注册(activeHookerKeys)
         val threadSnapshot = SwitchButtonHolder(activity, "帖子收藏快照", "collect_snapshot", SwitchButtonHolder.TYPE_SWITCH)
         threadSnapshot.setOnButtonClickListener { _ ->
             if (!getBoolean("collect_snapshot")) {
                 // 同自动签到确认弹窗路径: 反射漂移时降级提示, 不击穿宿主主线程
-                threadSnapshot.turnSafely(true)
+                if (threadSnapshot.turnSafely(true)) {
+                    showTbToast("收藏后将自动下载首屏配图，使用本机存储和网络流量", TbToast.LENGTH_LONG)
+                }
             } else {
                 threadSnapshot.turnSafely(false)
             }
@@ -1028,16 +1008,11 @@ class TSPreference : XposedContext(), IHooker, Obfuscated {
     private fun createBlockMenuPreference(activity: Activity): LinearLayout {
         val preferenceLayout = PreferenceLayout(activity)
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽小卖部", "retail_store", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页视频贴", "purge_video", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页求助贴", "purge_help_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页回复贴", "purge_reply_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页投票贴", "purge_vote_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页抽奖贴", "purge_lottery_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页直播贴", "purge_live_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页悬赏贴", "purge_bounty_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页带货贴", "purge_goods_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页打分贴", "purge_score_post", SwitchButtonHolder.TYPE_SWITCH))
-        preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽首页游戏推广贴", "purge_game_promo_post", SwitchButtonHolder.TYPE_SWITCH))
+        for (setting in PostFilterSetting.entries) {
+            val row = SwitchButtonHolder(activity, setting.title, setting.key, SwitchButtonHolder.TYPE_SWITCH)
+            preferenceLayout.addView(row)
+            addInlineSwitch(activity, row, "吧内生效", setting.forumKey)
+        }
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽热点与热点TOP", "purge_hot_post", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽可能感兴趣的吧", "purge_recommend_forum", SwitchButtonHolder.TYPE_SWITCH))
         preferenceLayout.addView(SwitchButtonHolder(activity, "屏蔽帖子吧友在讨论", "purge_share_chatroom", SwitchButtonHolder.TYPE_SWITCH))

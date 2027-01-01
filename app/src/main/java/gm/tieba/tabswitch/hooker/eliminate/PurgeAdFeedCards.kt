@@ -4,7 +4,7 @@ import gm.tieba.tabswitch.BuildConfig
 import gm.tieba.tabswitch.util.Logger
 
 // 信息流广告卡片 + 模板键诊断日志。从 PurgeAd 原文搬移（逐字保留注释），
-// 模板键判定与广告键集合（AD_KEYS）由主文件 PurgeAd 提供。
+// 模板键判定谓词由主文件 PurgeAd 提供（isAdKey），广告键集合 AD_KEYS 在 PurgeAdKeys。
 
 // 信息流广告卡片拆分模块：FeedListPipeline 阶段注册 + 模板键过滤
 internal object PurgeAdFeedCards {
@@ -49,8 +49,12 @@ internal object PurgeAdFeedCards {
         }
     }
 
-    // 旧版本兜底的方法缓存已收敛到 Fs9Api.firstStringMethod(2026-12-07 单点化:
-    // 与 Purge.sidewayMethod 逐行同构, CHM+哨兵免锁形态统一在共享层)
+    // 评论区广告腿的诊断入口(PurgeAdPostPage.filterCommentAdList 调用):
+    // 同一套 seenTemplateKeys 判重与线程池, 键空间与信息流腿共享——评论区
+    // 首见的键才落日志, 信息流已记过的键不重复留痕
+    internal fun logCommentKey(key: String, item: Any) {
+        logTemplateKeyIfFirstSeen(key, item)
+    }
 
     private fun getTemplateKey(item: Any): String? {
         // 22.11+: 模板键接口 b(); 接口名随版本轮换(22.12 起为 nt9, 低版本为 fs9),

@@ -86,13 +86,6 @@ fun getExtension(bb: ByteBuffer, contentType: String?): String {
     return getExtension(bb)
 }
 
-fun getParent(path: String): String {
-    // 路径不含分隔符(或已在根)时返回空串, 避免 substring(0, -1) 越界
-    val index = path.lastIndexOf(File.separatorChar)
-    if (index <= 0) return ""
-    return path.substring(0, index)
-}
-
 fun getAssetFileContent(filename: String?): String? {
     return try {
         filename?.let { name ->

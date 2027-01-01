@@ -1,6 +1,7 @@
 package gm.tieba.tabswitch.hooker.eliminate
 
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.dao.PostFilterSetting
 import gm.tieba.tabswitch.hooker.IHooker
 
 // 屏蔽首页打分贴("打分"标签+偶像/角色评分卡的帖子):
@@ -20,9 +21,8 @@ import gm.tieba.tabswitch.hooker.IHooker
 // 模板卡数据项接口(卡片键 b()/载荷 d(), 共享 Fs9Api 解析)。
 class ScorePostFilter : XposedContext(), IHooker {
 
-    override fun key(): String {
-        return "purge_score_post"
-    }
+    private val setting = PostFilterSetting.SCORE
+    override fun key(): String = setting.key
 
     override fun hook() {
         // 列表入口 hook 统一走 FeedListPipeline(单 hook 多阶段链), 此处只注册阶段。
@@ -31,9 +31,9 @@ class ScorePostFilter : XposedContext(), IHooker {
         // 仅移除条目本身, 避免未知形态的独立打分卡把整页清空。
         // setList 同时被 FeedTemplateAdapter.P/R 转调(外层二跳),
         // 需 owner 结构判定纠偏, 见 Fs9Api.isOuterFeedAdapter
-        FeedListPipeline.register { list, owner, entry ->
+        FeedListPipeline.registerPostFilter(setting) { list, owner, entry ->
             Fs9Api.filterTemplateList(
-                list, entry == "setList" && !Fs9Api.isOuterFeedAdapter(owner), spec
+                list, Fs9Api.isInnerList(owner, entry), spec
             )
         }
     }
@@ -43,7 +43,9 @@ class ScorePostFilter : XposedContext(), IHooker {
     // 实测打分卡走该键, 旧键保留兼容低版本
     private val SCORE_TEMPLATE_KEYS = setOf("feed_score", "feed_score_mount")
 
-    private val spec = Fs9Api.TemplateFilterSpec(
+    internal val spec = Fs9Api.TemplateFilterSpec(
+        flatPosts = true,
+        payloadCheckAllOuter = true,
         dropKeys = SCORE_TEMPLATE_KEYS,
         // 打分段均为内层分段组件, 命中即标记 innerBlocked
         innerKeys = SCORE_TEMPLATE_KEYS,

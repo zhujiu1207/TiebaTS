@@ -65,8 +65,10 @@ import kotlin.random.Random
  * - 转换器收方向替换为带捕获的实现，转换异常或时间戳伪造/黑名单消息丢弃
  *   （多播/进房同步/历史加载/库加载全走同一转换器，一处兜底处处生效）；
  * - GroupChatRoomPojo/ChatNewMessage 的时间戳读写双向钳制，防服务端同步反复回毒；
- * - 消息页每次打开及抽奖开跑时清零被毒房间行的 timestamp/latest_msg_id 让房间信息
- *   重建。被毒房间的旧预览随真实消息到达后自然恢复正常。
+ * - 消息页每次打开及抽奖开跑时清零被毒房间行的 timestamp 让房间信息重建
+ *   （latest_msg_id 已读游标绝不清零——见 LotteryPoisonGuard.clearPoisonedTimestamp，
+ *   清游标会让服务端判定全部消息未读、错误自我延续）。被毒房间的旧预览随真实
+ *   消息到达后自然恢复正常。
  *
  * 文件结构（2026-11-17 按状态域拆分，详见 README 同名章节）：毒消息防护在
  * LotteryPoisonGuard、日台账在 LotteryLedger、历史拉取在 LotteryHistoryFetch、
@@ -108,7 +110,7 @@ class OneKeyLottery : XposedContext(), IHooker {
         private const val SILENT_STREAK_BREAKER = 3
 
         // 收尾前的静置时长：回复秒级到达，静置仅为兜底极少数迟到回复（必经阶段，同时是
-        // 进度条上与其他阶段同斜率的一段匀速推进，每秒 1 格）
+        // 进度条上与其他阶段同斜率的一段匀速推进，斜率 = 100%/计划总时长）
         private const val REPLY_SETTLE_MILLIS = 30_000L
 
         // 核查阶段逐间的间隔节流
@@ -152,7 +154,9 @@ class OneKeyLottery : XposedContext(), IHooker {
     @Volatile
     private var mMyImUid = 0L
 
-    // 聊天页加载时实时捕获的群聊频道（roomId -> 群名），用于过滤频道库中的失效房间
+    // 聊天页加载时实时捕获的群聊频道（roomId -> 群名），作为频道库之外的额外
+    // 来源与库列表按 roomId 去重合并（见 getGroupRooms）; 库中失效/私聊/系统
+    // 条目不做预过滤, 在发送前因"未找到群助手/详情超时"安全跳过
     private val mCapturedRooms = ConcurrentHashMap<Long, String>()
 
     // 按钮与进度条引用（页面重建后会重新创建）
@@ -216,7 +220,7 @@ class OneKeyLottery : XposedContext(), IHooker {
     }
 
     override fun hook() {
-        // 聊天页容器创建后，在页面上加"一键抽奖"进度条按钮。
+        // 消息页容器创建后，在页面上加"一键抽奖"进度条按钮（MsgCenterContainerFragment）。
         // 各挂钩独立防护：单一类名随版本漂移时不连累其余挂钩失效
         runCatching {
             hookAfterMethod(
@@ -962,9 +966,11 @@ class OneKeyLottery : XposedContext(), IHooker {
         lotteryTsLog("一键抽奖 当前账号候选: $candidateUids")
         return candidateUids
     }
-    // 阶段一：进房 -> 定位群助手 -> 立即发送口令（不等回复，repo 留给后续阶段）。
+    // 阶段一：进房 -> 定位群助手 -> 发送口令并在 REPLY_WAIT_MILLIS 窗口内轮询
+    // 等回复（见 sendWithReplyWait；无回复才立即重试）。repo 留给后续阶段。
     // 复刻手动长按头像 @群助手 的发送；发送节奏（距上一次实际发送 ≥ MIN_SEND_GAP_MILLIS）由 doSend 保障。
-    // 每房间现取当前前台 Activity: 此前贯穿全程持有 Activity 引用, 长流程(最长20分钟)
+    // 每房间现取当前前台 Activity: 此前贯穿全程持有 Activity 引用, 长流程(最长60分钟,
+    // 看门狗续期上限见 WAKELOCK_RENEW_GAP/DEADLINE)
     // 中 Activity 销毁后仍被钉在内存且 getPageContext 对已销毁实例执行
     private fun prepareAndSend(task: LotteryRoomTask): Boolean {
         val repoClass = findClass(LOTTERY_GROUP_CHAT_REPO)
@@ -1202,9 +1208,11 @@ class OneKeyLottery : XposedContext(), IHooker {
             .orEmpty()
     }
 
-    // 核查/复核：旁路（别人的消息、通道活性）+ 拉最近历史（@我的回复只在这里）合并判定。
+    // 核查/复核：旁路（别人的消息、通道活性、@我的回复与自身回显都经多播）+
+    // 拉最近历史合并判定（历史兜底旁路漏捕的消息）。
     // 阶段内补发仅限发送回调明确报错（ack=err）的房间——"没等到回复"不作为补发依据
-    // （回复本就延迟数分钟、自身回显不走多播，据此补发会打在已成功送达的房间上；
+    // （实测回复秒级到达、旁路含自身回显, 没等到回复多属旁路未就绪而非未送达,
+    // 据此补发会打在已成功送达的房间上；
     // 没发出的房间由发送收尾重试与第三步核查后的补发轮负责）
     private fun sweepRoom(task: LotteryRoomTask, allowResend: Boolean) {
         if (!task.sent || task.confirmed) return
@@ -1506,8 +1514,9 @@ class OneKeyLottery : XposedContext(), IHooker {
             // (w57 回收为 ImTmpBridge 服务包装器 createService,
             // 非早期注释误记的 Lottie), 具名链整体失效、靠上方自适应包装器兜底;
             // 22.15.5.0 恢复为 ag7.a()→ag7.p(与 22.14 w57 逐字同构 interface,
-            // static a() 返回 bg7 包装, 新名在前)
+            // static a() 返回 bg7 包装)。23.0.1.0 / 23.1.1.0 分别为 fh7 / aj7，仍走四参 p。
             for (senderName in listOf(
+                "com.baidu.tieba.aj7", "com.baidu.tieba.fh7",
                 "com.baidu.tieba.ag7", "com.baidu.tieba.w57", "com.baidu.tieba.v57",
                 "com.baidu.tieba.k57", "com.baidu.tieba.d57"
             )) {

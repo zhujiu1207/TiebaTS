@@ -29,10 +29,11 @@ class PurgeShareChatroom : XposedContext(), IHooker {
             }
 
             // 数据到达与换肤时会重新设置内容, 需再次隐藏
+            // 23.1.1.0 无参 a() 重绘背景和按钮，旧版入口为 onChangeSkinType()。
             val contentMethods = barClass.declaredMethods.filter { method ->
                 !Modifier.isStatic(method.modifiers) && method.returnType == Void.TYPE && (
                     (method.name == "setData" && method.parameterTypes.size == 1) ||
-                        (method.name == "onChangeSkinType" && method.parameterTypes.isEmpty())
+                        (method.name in setOf("onChangeSkinType", "a") && method.parameterTypes.isEmpty())
                     )
             }
             // 零命中留痕: 构造钩子仍在(条目会被压扁), 但"数据到达/换肤重设"的

@@ -64,7 +64,7 @@ class HomeTopTab : XposedContext(), IHooker {
         return "home_top_tab"
     }
 
-    // 分项开关缓存: i() 是数据源读取回调, 每次最多实时读 2 个 SP;
+    // 分项开关缓存: 每次读取顶栏数据时最多实时读 2 个 SP;
     // 缓存后热路径只剩一次 ConcurrentHashMap 读, 变更经偏好监听失效,
     // 设置页改动仍即时生效
     private val sSwitchCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -87,18 +87,10 @@ class HomeTopTab : XposedContext(), IHooker {
         } catch (ignored: Throwable) {
         }
         try {
-            val sourceName = resolveTabListSource()
-            // 供弹窗实时扫描: 保留数据源 i() 的方法引用, 回调里再弱引用捕获实例
-            runCatching {
-                val method = findClass(sourceName).declaredMethods.firstOrNull { candidate ->
-                    candidate.name == "i" && candidate.parameterTypes.isEmpty() &&
-                        candidate.returnType == java.util.List::class.java
-                }
-                method?.isAccessible = true
-                sTabListMethod = method
-            }
-            hookAfterMethod(sourceName, "i") { param ->
-                // 捕获数据源实例: 弹窗打开时对它现调 i() 主动扫描当前Tab栏
+            val method = resolveTabListSource()
+            method.isAccessible = true
+            sTabListMethod = method
+            hookAfterMethod(method) { param ->
                 sTabSourceRef = WeakReference(param.thisObject)
                 @Suppress("UNCHECKED_CAST")
                 val tabs = param.result as? List<Any?> ?: return@hookAfterMethod
@@ -111,7 +103,7 @@ class HomeTopTab : XposedContext(), IHooker {
                 // 中途异常被外层吞掉等于本次全部开关失效且无日志
                 fun isolate(tag: String, action: () -> Unit) {
                     runCatching(action).onFailure {
-                        // i() 每次数据源读取都触发, 仅首次失败落日志防刷屏
+                        // 每次读取顶栏数据都会触发回调, 仅首次失败落日志防刷屏
                         if (sTabOpFailLogged.compareAndSet(false, true)) {
                             logBoth("HomeTopTab: [$tag] 失败 -- $it")
                         }
@@ -135,7 +127,7 @@ class HomeTopTab : XposedContext(), IHooker {
                     isolate("hide_selected") { removeTabNames(working, hideNames) }
                 }
                 // 快照最终Tab名(去重保序)供设置弹窗展示: 用户看到的条目才能被勾选,
-                // 含注入的关注Tab; 弹窗打开时通常已在首页触发过 i(), 快照即实时数据
+                // 含注入的关注Tab; 弹窗打开时通常已加载首页顶栏, 快照即实时数据
                 runCatching {
                     val names = LinkedHashSet<String>()
                     for (item in working) {
@@ -153,24 +145,23 @@ class HomeTopTab : XposedContext(), IHooker {
         }
     }
 
-    // 候选类的 i() 必须返回 java.util.List 才是真正的数据源:
+    // 23.1.1.0 xkb.l() 将 k() 的结果写入列表。i() 仅读缓存，缺省标签走不到它。
     // 同名类的无参 i() 可能被挪用为其他返回类型, 按返回类型区分
     // (22.13 的 t1b 同名类、22.15 的 h3b 同名接口即因此被排除)
-    private fun resolveTabListSource(): String {
+    private fun resolveTabListSource(): Method {
         for (name in listOf(
-            "com.baidu.tieba.rhb", "com.baidu.tieba.oeb", "com.baidu.tieba.i4b",
+            "com.baidu.tieba.xkb", "com.baidu.tieba.rhb", "com.baidu.tieba.oeb", "com.baidu.tieba.i4b",
             "com.baidu.tieba.h3b", "com.baidu.tieba.q1b", "com.baidu.tieba.t1b",
             "com.baidu.tieba.j0b"
         )) {
             val clazz = runCatching { findClass(name) }.getOrNull() ?: continue
-            val returnsList = clazz.declaredMethods.any { method ->
-                method.name == "i" && method.parameterTypes.isEmpty() &&
+            val methodName = if (name == "com.baidu.tieba.xkb") "k" else "i"
+            val source = clazz.declaredMethods.singleOrNull { method ->
+                method.name == methodName && method.parameterTypes.isEmpty() &&
                     method.returnType == java.util.List::class.java
-            }
-            if (returnsList) {
-                mEntryClass = resolveEntryClass(name)
-                return name
-            }
+            } ?: continue
+            mEntryClass = resolveEntryClass(name)
+            return source
         }
         throw ClassNotFoundException("home_top_tab: no tab list source found")
     }
@@ -191,6 +182,7 @@ class HomeTopTab : XposedContext(), IHooker {
             "com.baidu.tieba.h3b" -> listOf("com.baidu.tieba.mp6", "com.baidu.tieba.lp6", "com.baidu.tieba.bp6")
             "com.baidu.tieba.i4b" -> listOf("com.baidu.tieba.fq6", "com.baidu.tieba.mp6", "com.baidu.tieba.lp6")
             "com.baidu.tieba.oeb" -> listOf("com.baidu.tieba.iq6", "com.baidu.tieba.fq6", "com.baidu.tieba.mp6", "com.baidu.tieba.lp6")
+            "com.baidu.tieba.xkb" -> listOf("com.baidu.tieba.xr6")
             "com.baidu.tieba.rhb" -> listOf("com.baidu.tieba.qq6", "com.baidu.tieba.iq6", "com.baidu.tieba.fq6", "com.baidu.tieba.mp6", "com.baidu.tieba.lp6")
             else -> listOf("com.baidu.tieba.uo6", "com.baidu.tieba.bp6")
         }
@@ -256,12 +248,12 @@ class HomeTopTab : XposedContext(), IHooker {
         // Tab 操作首次失败日志标志: 数据源读取回调高频触发, 逐次落盘会刷屏
         private val sTabOpFailLogged = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        // 当前Tab栏条目名快照: i() 回调每次以最终列表(含注入的关注)刷新,
+        // 当前Tab栏条目名快照: 数据源回调每次以最终列表(含注入的关注)刷新,
         // 供实时扫描失败时兜底展示
         @Volatile
         private var sTabNamesSnapshot: List<String> = emptyList()
 
-        // 弹窗实时扫描用: 数据源实例弱引用(hook 回调捕获)与 i() 方法引用(hook 注册时解析)
+        // 弹窗实时扫描用: 数据源实例弱引用(hook 回调捕获)与列表方法引用(hook 注册时解析)
         @Volatile
         private var sTabSourceRef: WeakReference<Any>? = null
         @Volatile
@@ -274,17 +266,15 @@ class HomeTopTab : XposedContext(), IHooker {
         private const val LIVE_TAB_NAME = "直播"
 
         // 视图层兜底判定(HomeTopBar 在旧版数据层解析失败时隐藏直播Tab的唯一依据):
-        // 合并开关开启且选中"直播"; 旧分项键 hide_live 已迁移移除, 不再读取
+        // 合并开关开启且选中"直播"; 旧分项键 hide_live 已迁移清理, 但 HomeTopBar
+        // 仍保留 getBoolean("hide_live") 读取以兼容迁移未执行的异常态(见其字段注释),
+        // 本判定不读该键——两处口径不同是有意为之
         fun isLiveNameSelected(): Boolean =
             getBoolean("home_top_tab_hide") &&
                 getStringSet("home_top_tab_hide_names").contains(LIVE_TAB_NAME)
 
         // 配置弹窗: 与"低配模式"同款(模块 Switch 行 + 保存/取消)。
-        // 打开时先对数据源实时扫描一遍Tab栏: 条目名随宿主热更新轮换(如三角洲被
-        // S16 替代), 被动快照可能滞后, 必须现调数据源 i() 取当前列表再展示数量
-        // 与勾选项; 扫描失败退回上次快照。现调必须在主线程: i() 是宿主张单点
-        // (操作内部集合), 与主线程的 i() 调用无任何同步, 后台线程现调与首页
-        // 刷新/切 Tab 并发会 CME 甚至把宿主数据结构置于不一致状态
+        // 标签会随热更新变化。打开弹窗时在主线程重读，避免和首页刷新并发操作宿主集合。
         fun showConfigDialog(activity: Activity, onSaved: (Boolean) -> Unit) {
             activity.runOnUiThread {
                 val tabs = scanTabNames()
@@ -298,7 +288,7 @@ class HomeTopTab : XposedContext(), IHooker {
             }
         }
 
-        // 实时扫描Tab栏: 反射调用数据源实例的 i()。该调用会再次经过本 hooker 的
+        // 实时扫描Tab栏: 反射调用数据源实例的列表方法。该调用会再次经过本 hooker 的
         // after 钩子, 返回的是最终列表(含注入的关注)并顺带刷新快照
         private fun scanTabNames(): List<String> {
             val source = sTabSourceRef?.get() ?: return currentTabNames()

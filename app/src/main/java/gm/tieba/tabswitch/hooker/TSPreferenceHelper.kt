@@ -18,17 +18,19 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.Constants.strings
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
-import gm.tieba.tabswitch.dao.Preferences.getAll
+import gm.tieba.tabswitch.dao.Preferences.contains
 import gm.tieba.tabswitch.dao.Preferences.getString
 import gm.tieba.tabswitch.dao.Preferences.putBoolean
 import gm.tieba.tabswitch.dao.Preferences.putString
 import gm.tieba.tabswitch.dao.Preferences.remove
+import gm.tieba.tabswitch.hooker.eliminate.UserFilter
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.dipToPx
 import gm.tieba.tabswitch.util.Logger
@@ -37,8 +39,6 @@ import gm.tieba.tabswitch.util.getColor
 import gm.tieba.tabswitch.util.getCurrentActivity
 import gm.tieba.tabswitch.util.getTbadkCoreApplicationInst
 import gm.tieba.tabswitch.util.getDialogTheme
-import gm.tieba.tabswitch.util.getDimen
-import gm.tieba.tabswitch.util.getDimenDip
 import gm.tieba.tabswitch.util.getDrawableId
 import gm.tieba.tabswitch.util.getObjectField
 import gm.tieba.tabswitch.util.getR
@@ -95,24 +95,6 @@ internal fun TSPreferenceHelper.SwitchButtonHolder.turnSafely(
 }
 
 object TSPreferenceHelper : XposedContext() {
-
-    // 设置页自建布局与提示文本共用此工厂, 样式需与宿主主题保持一致
-    @JvmStatic
-    fun createTextView(text: String?): TextView = TextView(getContext()).apply {
-        this.text = text
-        setTextColor(getColor("CAM_X0108"))
-        textSize = getDimenDip("fontsize22")
-
-        layoutParams = text?.let {
-            setPaddingRelative(
-                getDimen("ds30").toInt(),
-                getDimen("ds20").toInt(),
-                0,
-                getDimen("ds20").toInt()
-            )
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        } ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, getDimen("ds32").toInt())
-    }
 
     // 22.11 起 TbSettingTextTipView 的文字颜色跟随创建时 Context 的主题解析，
     // 应用级 Context 会得到灰色，因此优先用当前 Activity 作为 Context。
@@ -262,107 +244,105 @@ object TSPreferenceHelper : XposedContext() {
         lateinit var switchButton: LinearLayout
 
         init {
-            if (exceptions.containsKey(mKey)) {
-                switchButton = createButton(text, "此功能初始化失败", false) { _ ->
-                    val tr = exceptions[mKey]
-                    tr?.let { logBoth(it) }
-                    showTbToast(Log.getStackTraceString(tr), TbToast.LENGTH_SHORT)
-                }
+            val failure = exceptions[mKey]
+            val hint = if (failure != null) "初始化异常，长按查看" else null
+            bdSwitch = Switch().apply {
+                setOnSwitchStateChangeListener(SwitchStatusChangeHandler())
+            }
 
-            } else {
-                bdSwitch = Switch().apply {
-                    setOnSwitchStateChangeListener(SwitchStatusChangeHandler())
-                }
+            val bdSwitchView = bdSwitch.bdSwitch.apply {
+                layoutParams = LinearLayout.LayoutParams(width, height, 0.16f)
+                id = View.generateViewId()
+            }
 
-                val bdSwitchView = bdSwitch.bdSwitch.apply {
-                    layoutParams = LinearLayout.LayoutParams(width, height, 0.16f)
-                    id = View.generateViewId()
-                }
-
-                when (type) {
-                    TYPE_SWITCH -> {
-                        // 点击监听由宿主 View 框架直接调用, 不经过任何 hook 包装层:
-                        // 混淆名漂移导致 changeState 失败时不能沿宿主主线程抛出。
-                        // 按偏好目标态显式 turnOn/turnOff 而非 changeState: 内层
-                        // BdSwitchView 可能在自身触摸链里已自行切换过一次,
-                        // changeState 会再翻一次, 导致开关"点不动"或状态来回跳
-                        switchButton = createButton(text, null, false) { _ ->
-                            val turnOnTarget = !getBoolean(mKey)
-                            turnSafely(turnOnTarget)
-                        }
-                        sIdToTag[bdSwitchView.id] = "$TYPE_SWITCH$mKey"
-                        if (getBoolean(mKey)) bdSwitch.turnOn() else bdSwitch.turnOff()
+            when (type) {
+                TYPE_SWITCH -> {
+                    // 点击监听由宿主 View 框架直接调用, 不经过任何 hook 包装层:
+                    // 混淆名漂移导致 changeState 失败时不能沿宿主主线程抛出。
+                    // 按偏好目标态显式 turnOn/turnOff 而非 changeState: 内层
+                    // BdSwitchView 可能在自身触摸链里已自行切换过一次,
+                    // changeState 会再翻一次, 导致开关"点不动"或状态来回跳
+                    switchButton = createButton(text, hint, false) { _ ->
+                        val turnOnTarget = !getBoolean(mKey)
+                        turnSafely(turnOnTarget)
                     }
+                    sIdToTag[bdSwitchView.id] = "$TYPE_SWITCH$mKey"
+                    if (getBoolean(mKey)) bdSwitch.turnOn() else bdSwitch.turnOff()
+                }
 
-                    TYPE_DIALOG -> {
-                        switchButton = createButton(text, null, false) { _ -> showTextDialog(activity, text, dialogHint) }
-                        // 开关只切"是否启用", 名单/关键词文本独立保留(2026-12-23 维护者
-                        // 裁决): 关闭再打开内容不清空, "清空"职责移交给输入对话框
-                        // (输入框留空点确定=删除设置值, 主动清空与误触关闭分离)。
-                        // 开关视觉态存独立布尔键 "<key>_enabled"——文本键有值但开关关
-                        // 的状态(设置恢复/旧版升级)也能如实显示; 开→关仅置 false,
-                        // 关→开有文本时直接恢复启用。回调侧过滤行为由三个过滤器
-                        // 查 <key>_enabled 门控(无键=true 兼容旧版升级: 老版本语义
-                        // "有值即启用", 升级后不点开关行为不变)
-                        // 触摸须消费: 若放行, 内层开关被直接点按时只改视觉不落盘
-                        // (本类型不注册 sIdToTag), 造成"开关显示开但过滤未生效"的错位
-                        bdSwitchView.setOnTouchListener { v, event ->
-                            runCatching {
-                                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                                    XposedHelpers.callMethod(bdSwitch.getVibrator(), "vibrate", 30L)
-                                }
+                TYPE_DIALOG -> {
+                    switchButton = createButton(text, hint, false) { _ -> showTextDialog(activity, text, dialogHint) }
+                    // 开关只切"是否启用", 名单/关键词文本独立保留(2026-12-23 维护者
+                    // 裁决): 关闭再打开内容不清空, "清空"职责移交给输入对话框
+                    // (输入框留空点确定=删除设置值, 主动清空与误触关闭分离)。
+                    // 开关视觉态存独立布尔键 "<key>_enabled"——文本键有值但开关关
+                    // 的状态(设置恢复/旧版升级)也能如实显示; 开→关仅置 false,
+                    // 关→开有文本时直接恢复启用。回调侧过滤行为由三个过滤器
+                    // 查 <key>_enabled 门控(无键=true 兼容旧版升级: 老版本语义
+                    // "有值即启用", 升级后不点开关行为不变)
+                    // 触摸须消费: 若放行, 内层开关被直接点按时只改视觉不落盘
+                    // (本类型不注册 sIdToTag), 造成"开关显示开但过滤未生效"的错位
+                    bdSwitchView.setOnTouchListener { v, event ->
+                        runCatching {
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                XposedHelpers.callMethod(bdSwitch.getVibrator(), "vibrate", 30L)
                             }
-                            // UP 必须带落点边界判定: 触摸事件按 target 派发规则会持续送达
-                            // 首个 ACTION_DOWN 的目标视图, 按住开关滑出范围再松手时 UP 照样
-                            // 送达——无判定会把"误触后滑走"也当成点击, 用户整理的关键词/
-                            // 用户过滤规则被无提示永久清空(宿主 BdSwitchView.onTouch 自带
-                            // 边界判定, 自写监听不可丢掉这一防护)
-                            val inside = event.x >= 0f && event.x <= v.width &&
-                                event.y >= 0f && event.y <= v.height
-                            if (event.actionMasked == MotionEvent.ACTION_UP && inside) {
-                                val enabledKey = dialogEnabledKey(mKey)
-                                val enabled = !getAll().containsKey(enabledKey) || getBoolean(enabledKey)
-                                if (getString(mKey) != null && !enabled) {
-                                    // 关→开: 名单文本在、开关此前被关——恢复启用
-                                    putBoolean(enabledKey, true)
-                                    turnSafely(true, toastOnFailure = false)
-                                    Logger.log("过滤规则 [$text] 已启用")
-                                } else if (getString(mKey) != null) {
-                                    // 开→关: 只关不过滤, 文本保留
-                                    putBoolean(enabledKey, false)
-                                    turnSafely(false, toastOnFailure = false)
-                                    Logger.log("过滤规则 [$text] 已关闭(内容保留)")
-                                } else {
-                                    runCatching { switchButton.performClick() }
-                                }
+                        }
+                        // UP 必须带落点边界判定: 触摸事件按 target 派发规则会持续送达
+                        // 首个 ACTION_DOWN 的目标视图, 按住开关滑出范围再松手时 UP 照样
+                        // 送达——无判定会把"误触后滑走"也当成点击, 用户整理的关键词/
+                        // 用户过滤规则被无提示永久清空(宿主 BdSwitchView.onTouch 自带
+                        // 边界判定, 自写监听不可丢掉这一防护)
+                        val inside = event.x >= 0f && event.x <= v.width &&
+                            event.y >= 0f && event.y <= v.height
+                        if (event.actionMasked == MotionEvent.ACTION_UP && inside) {
+                            val enabledKey = dialogEnabledKey(mKey)
+                            val enabled = !contains(enabledKey) || getBoolean(enabledKey)
+                            if (getString(mKey) != null && !enabled) {
+                                // 关→开: 名单文本在、开关此前被关——恢复启用
+                                putBoolean(enabledKey, true)
+                                turnSafely(true, toastOnFailure = false)
+                                Logger.log("过滤规则 [$text] 已启用")
+                            } else if (getString(mKey) != null) {
+                                // 开→关: 只关不过滤, 文本保留
+                                putBoolean(enabledKey, false)
+                                if (mKey == "user_filter") UserFilter.cancelResolution()
+                                turnSafely(false, toastOnFailure = false)
+                                Logger.log("过滤规则 [$text] 已关闭(内容保留)")
+                            } else {
+                                runCatching { switchButton.performClick() }
                             }
-                            true
                         }
-                        // 旧版升级兼容: 无 _enabled 键=true(旧版语义"有值即启用");
-                        // 显式 false(开关被关过)才显示关
-                        val textConfigured = getString(mKey) != null
-                        val enabledKey = dialogEnabledKey(mKey)
-                        val switchOn = dialogSwitchShouldBeOn(
-                            textConfigured,
-                            getAll().containsKey(enabledKey),
-                            getBoolean(enabledKey),
-                        )
-                        if (!switchOn) {
-                            bdSwitch.turnOff()
-                        } else {
-                            bdSwitch.turnOn()
-                        }
+                        true
+                    }
+                    // 旧版升级兼容: 无 _enabled 键=true(旧版语义"有值即启用");
+                    // 显式 false(开关被关过)才显示关
+                    val textConfigured = getString(mKey) != null
+                    val enabledKey = dialogEnabledKey(mKey)
+                    val switchOn = dialogSwitchShouldBeOn(
+                        textConfigured,
+                        contains(enabledKey),
+                        getBoolean(enabledKey),
+                    )
+                    if (!switchOn) {
+                        bdSwitch.turnOff()
+                    } else {
+                        bdSwitch.turnOn()
                     }
                 }
-                switchButton.addView(bdSwitchView)
+            }
+            switchButton.addView(bdSwitchView)
+            if (failure != null) {
+                switchButton.setOnLongClickListener {
+                    logBoth(failure)
+                    showTbToast(Log.getStackTraceString(failure), TbToast.LENGTH_SHORT)
+                    true
+                }
             }
         }
 
         fun setOnButtonClickListener(l: View.OnClickListener?) {
             switchButton.setOnClickListener(l)
-            // exceptions 分支(此功能初始化失败)不初始化 bdSwitch: 此时仅按钮,
-            // 不挂震动触摸监听, 否则 lateinit 击穿让整页被"初始化设置失败"对话框取代
-            if (!::bdSwitch.isInitialized) return
             bdSwitch.bdSwitch.setOnTouchListener { v, event ->
                 // BdSwitchView 内 Vibrator 字段缺失/为 null 时跳过震动, 避免异常击穿宿主
                 // 仅在 ACTION_DOWN 震动一次
@@ -429,6 +409,7 @@ object TSPreferenceHelper : XposedContext() {
             // 过滤用户弹窗左下角: 主页"获取ID"按钮(ProfileUserId)的行为开关,
             // 未启用统一 ID 的用户靠该按钮从主页收录进名单
             if (mKey == "user_filter") {
+                builder.setPositiveButton("保存并解析", null)
                 builder.setNeutralButton(
                     if (getBoolean("get_user_id")) "获取ID：开" else "获取ID：关", null
                 )
@@ -462,20 +443,11 @@ object TSPreferenceHelper : XposedContext() {
                             // 清空=删除文本键+关: 主动清空路径(与开关关闭"内容保留"分离)
                             remove(mKey)
                             remove(dialogEnabledKey(mKey))
+                            if (mKey == "user_filter") UserFilter.cancelResolution()
                             // 同 TYPE_SWITCH 默认路径: 反射漂移时降级, 不击穿宿主主线程
                             turnSafely(false, toastOnFailure = false)
                             Logger.log("过滤规则 [$title] 已清空")
                             alert.dismiss()
-                        } else if (mKey == "user_filter") {
-                            // 过滤用户: 保存前弹确认框, 用户确定后才落盘并发起 ID 解析
-                            // (网络查询为用户明确触发); 以输入框当前内容为准
-                            showResolveConfirmDialog(currentActivity, editText.text.toString()) {
-                                putString(mKey, editText.text.toString())
-                                putBoolean(dialogEnabledKey(mKey), true)
-                                turnSafely(true, toastOnFailure = false)
-                                Logger.log("过滤规则 [$title] 已保存")
-                                alert.dismiss()
-                            }
                         } else {
                             putString(mKey, editText.text.toString())
                             // 保存非空内容即启用(与开关态独立键同步): 此前文本存在但开关
@@ -485,6 +457,10 @@ object TSPreferenceHelper : XposedContext() {
                             turnSafely(true, toastOnFailure = false)
                             Logger.log("过滤规则 [$title] 已保存")
                             alert.dismiss()
+                            // 先持久化名单，满表时才能保护本次新加入的 ID。
+                            if (mKey == "user_filter") {
+                                UserFilter.resolveIds(editText.text.toString(), resolutionDialog(currentActivity))
+                            }
                         }
                     }
                 }
@@ -507,75 +483,40 @@ object TSPreferenceHelper : XposedContext() {
             editText.requestFocus()
         }
 
-        // 过滤用户解析结果窗口: 逐条展示名单当前映射状态(统一 ID/用户名/头像ID
-        // 各按其已建立的映射), 点确定=保存名单+对未映射数字 ID 发起解析(用户明确
-        // 触发), 随后执行 onConfirmed(关闭输入对话框)。用户名/头像ID 类条目不发
-        // 网络查询——靠被动收割(打开其发布/回复过的帖子即建立), 窗口内注明
-        private fun showResolveConfirmDialog(
-            activity: Activity,
-            rawIds: String,
-            onConfirmed: () -> Unit
-        ) {
-            val currentActivity = getCurrentActivity() ?: return
-            val statuses = runCatching {
-                gm.tieba.tabswitch.hooker.eliminate.UserFilter.listEntryStatuses(rawIds)
-            }.getOrDefault(emptyList())
-
-            val message = buildString {
-                if (statuses.isEmpty()) {
-                    append("名单为空")
-                } else {
-                    statuses.forEachIndexed { i, s ->
-                        if (i > 0) append('\n')
-                        append(s.kind).append(" ").append(s.entry).append("：")
-                        if (s.mappedId != null) {
-                            append("已解析 ✓")
-                        } else if (s.kind == "统一ID" || s.kind == "头像ID") {
-                            // 统一 ID 与 portrait 都有主动查询通道(309702/303012)
-                            append("未解析，确定后发起查询")
-                        } else {
-                            append("未收割，打开其帖子后自动生效")
-                        }
-                    }
-                    val pendingResolvable = statuses.count {
-                        it.mappedId == null && (it.kind == "统一ID" || it.kind == "头像ID")
-                    }
-                    if (pendingResolvable > 0) append("\n\n确定后将发起 $pendingResolvable 个查询")
+        // 一个批次只用一个弹窗。退到后台后释放窗口，后续响应只更新映射。
+        private fun resolutionDialog(activity: Activity): ((String, Int, Int, Boolean) -> Unit)? {
+            if (activity.isFinishing || activity.isDestroyed) return null
+            return runCatching {
+                val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    id = android.R.id.progress
+                    isIndeterminate = false
                 }
-            }
-
-            val alert = AlertDialog.Builder(
-                currentActivity,
-                getDialogTheme(getContext())
-            )
-                .setTitle("解析用户ID")
-                .setMessage(message)
-                .setNegativeButton(activity.getString(android.R.string.cancel), null)
-                .setPositiveButton(activity.getString(android.R.string.ok), null)
-                .create()
-                .apply {
-                    setOnShowListener {
-                        getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { _ ->
-                            // 用户确定=明确触发(允许的一次性查询): 保存 + 对未映射的
-                            // 统一ID/portrait 发起解析, toast 反馈后直接关闭
-                            val dispatched = runCatching {
-                                gm.tieba.tabswitch.hooker.eliminate.UserFilter.resolveIds(rawIds)
-                            }.getOrDefault(-1)
-                            showTbToast(
-                                when {
-                                    dispatched > 0 -> "已保存，并发起 $dispatched 个用户ID解析"
-                                    else -> "已保存"
-                                },
-                                TbToast.LENGTH_SHORT
-                            )
-                            dismiss()
-                            onConfirmed()
-                        }
-                    }
-                    show()
-                    fixAlertDialogWidth(this)
+                val inset = dipToPx(activity, 24f)
+                val content = LinearLayout(activity).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(inset, 0, inset, 0)
+                    addView(bar, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 }
-            alert.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                val dialog = AlertDialog.Builder(activity, getDialogTheme(getContext()))
+                    .setMessage("正在准备…")
+                    .setView(content)
+                    .setPositiveButton("后台运行", null)
+                    .show()
+                dialog.findViewById<TextView>(android.R.id.message)?.gravity = Gravity.CENTER
+                fixAlertDialogWidth(dialog)
+                val ref = WeakReference(dialog)
+                val update = fun(message: String, processed: Int, total: Int, finished: Boolean) {
+                    val window = ref.get()?.takeIf { it.isShowing } ?: return
+                    window.setMessage(message)
+                    window.findViewById<ProgressBar>(android.R.id.progress)?.apply {
+                        visibility = if (total > 0) View.VISIBLE else View.GONE
+                        max = total.coerceAtLeast(1)
+                        progress = processed
+                    }
+                    if (finished) window.getButton(AlertDialog.BUTTON_POSITIVE).setText(android.R.string.ok)
+                }
+                update
+            }.onFailure { Logger.log("解析进度窗口显示失败 $it") }.getOrNull()
         }
 
         private class SwitchStatusChangeHandler : InvocationHandler {

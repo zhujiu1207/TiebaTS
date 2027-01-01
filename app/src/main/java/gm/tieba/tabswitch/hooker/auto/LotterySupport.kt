@@ -49,6 +49,8 @@ internal const val LOTTERY_GROUP_ASSISTANT_PORTRAIT_HASH = "tb.1.d7085e15."
 // (createService, 无 static a() 返回自身包装), 形状过滤自动排除。
 // (i(Context,long,…,回调接口) 8 参过滤器即插即用, 新名在前)
 internal val LOTTERY_FETCH_WRAPPERS = listOf(
+    // 23.1.1.0 aj7.a() 返回服务接口，i 为八参历史查询，p 为四参发送。
+    "com.baidu.tieba.aj7",
     "com.baidu.tieba.fh7", "com.baidu.tieba.ag7", "com.baidu.tieba.w57",
     "com.baidu.tieba.v57", "com.baidu.tieba.k57", "com.baidu.tieba.cn6",
     "com.baidu.tieba.f96"

@@ -17,6 +17,52 @@ import org.json.JSONObject
  * 导出/恢复落库路径由上机验证兜底。
  */
 class CollectionSnapshotCodecTest {
+    @Test
+    fun imageBytesTravelWithTheirPostAcrossStreamingBackup() {
+        val image = ByteArray(700_001) { it.toByte() }
+        val keys = listOf("a".repeat(64), "b".repeat(64))
+        val rows = listOf(
+            CollectionSnapshotCodec.Entry("42", "图文", byteArrayOf(1), 7, 123,
+                mapOf(keys[0] to image, keys[1] to byteArrayOf(4, 5))),
+            entry("43", "旧快照", byteArrayOf(3), 8)
+        )
+        val restored = CollectionSnapshotCodec.decode(CollectionSnapshotCodec.encode(rows))
+        assertEquals(2, restored.size)
+        assertEquals(123L, restored[0].markPid)
+        assertArrayEquals(image, restored[0].images[keys[0]])
+        assertArrayEquals(byteArrayOf(4, 5), restored[0].images[keys[1]])
+        assertTrue(restored[1].images.isEmpty())
+        val output = java.io.ByteArrayOutputStream()
+        CollectionSnapshotCodec.writeBackup(output, rows.asSequence(), 2) { emptySequence() }
+        val textOnly = CollectionSnapshotCodec.decode(output.toByteArray())
+        assertTrue(textOnly.all { it.images.isEmpty() })
+        assertArrayEquals(rows.first().data, textOnly.first().data)
+    }
+
+    @Test
+    fun rejectsMalformedAndDuplicateSnapshotImages() {
+        val key = "1".repeat(64)
+        for (images in listOf(""""x":"AA=="""", """"$key":"?"""", """"$key":"AA==","$key":"Ag=="""")) {
+            val json = """{"type":"TiebaTS_collection","version":1,"snapshots":[{"tid":"42","images":{$images},"data":"AQ=="}]}"""
+            assertThrows(IllegalArgumentException::class.java) { CollectionSnapshotCodec.decode(json.toByteArray()) }
+        }
+    }
+
+    @Test
+    fun preservesMarkedPostIdAndAcceptsBackupsWithoutIt() {
+        val rows = listOf(
+            CollectionSnapshotCodec.Entry("42", "标题", byteArrayOf(1), 7, 8_123_456_789L),
+            entry("43", "旧备份", byteArrayOf(2), 8),
+            CollectionSnapshotCodec.Entry("44", "占位", byteArrayOf(), 9, 123L)
+        )
+        val bytes = CollectionSnapshotCodec.encode(rows)
+        val json = JSONObject(bytes.toString(Charsets.UTF_8)).getJSONArray("snapshots")
+        assertEquals("8123456789", json.getJSONObject(0).getString("mark_pid"))
+        assertTrue(!json.getJSONObject(1).has("mark_pid"))
+        val restored = CollectionSnapshotCodec.decodeBackup(bytes).entries
+        assertEquals(listOf(8_123_456_789L, 0L, 123L), restored.map { it.markPid })
+        assertArrayEquals(rows.first().data, restored.first().data)
+    }
 
     @Test
     fun exportsLargeSingleEntryWithoutBufferingEncodedPayload() {

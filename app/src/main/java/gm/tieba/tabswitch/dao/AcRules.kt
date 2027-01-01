@@ -87,28 +87,24 @@ object AcRules {
         }
     }
 
+    // 两条查询显式使用同一投影；每行直接按列序读取，避免在游标循环里重复查列名。
+    private const val RULE_COLUMNS = "`id`,`matcher`,`class`,`method`"
+
+    private fun android.database.Cursor.readRulesInto(out: MutableList<AcRule>) {
+        while (moveToNext()) {
+            out.add(AcRule(getInt(0), getString(1), getString(2), getString(3)))
+        }
+    }
+
     private fun loadMatch(matchers: List<String>): List<AcRule> {
-        // 动态 IN 占位: 空列表时 Room 会生成 "IN ()" 非法 SQL, 调用方已先判空,
-        // 这里兜底返回空(防规则全失效的 hooker 路径抛 SQLiteException)
         if (matchers.isEmpty()) return emptyList()
         val placeholders = matchers.joinToString(",") { "?" }
         val args = matchers.toTypedArray()
         val out = ArrayList<AcRule>(matchers.size)
         db.rawQuery(
-            "SELECT `id`,`matcher`,`class`,`method` FROM `AcRule` WHERE `matcher` IN ($placeholders)",
+            "SELECT $RULE_COLUMNS FROM `AcRule` WHERE `matcher` IN ($placeholders)",
             args
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                out.add(
-                    AcRule(
-                        cursor.getInt(cursor.getColumnIndexOrThrow("id")),
-                        cursor.getString(cursor.getColumnIndexOrThrow("matcher")),
-                        cursor.getString(cursor.getColumnIndexOrThrow("class")),
-                        cursor.getString(cursor.getColumnIndexOrThrow("method"))
-                    )
-                )
-            }
-        }
+        ).use { it.readRulesInto(out) }
         return out
     }
 
@@ -150,20 +146,9 @@ object AcRules {
         val step = maxOf(1, total / n)
         val out = ArrayList<AcRule>(n)
         db.rawQuery(
-            "SELECT `id`,`matcher`,`class`,`method` FROM `AcRule` WHERE (`id` % ?) = 0 ORDER BY `id` LIMIT ?",
+            "SELECT $RULE_COLUMNS FROM `AcRule` WHERE (`id` % ?) = 0 ORDER BY `id` LIMIT ?",
             arrayOf(step.toString(), n.toString())
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                out.add(
-                    AcRule(
-                        cursor.getInt(cursor.getColumnIndexOrThrow("id")),
-                        cursor.getString(cursor.getColumnIndexOrThrow("matcher")),
-                        cursor.getString(cursor.getColumnIndexOrThrow("class")),
-                        cursor.getString(cursor.getColumnIndexOrThrow("method"))
-                    )
-                )
-            }
-        }
+        ).use { it.readRulesInto(out) }
         return out
     }
 }

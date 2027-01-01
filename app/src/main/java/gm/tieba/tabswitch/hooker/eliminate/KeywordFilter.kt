@@ -29,7 +29,7 @@ internal interface KeywordFilter {
     // 行为不变; 显式 false 时返回空=不过滤, 名单文本原样保留
     fun getActiveKeywords(): List<String> {
         val enabledKey = gm.tieba.tabswitch.hooker.dialogEnabledKey(key())
-        if (gm.tieba.tabswitch.dao.Preferences.getAll().containsKey(enabledKey) &&
+        if (gm.tieba.tabswitch.dao.Preferences.contains(enabledKey) &&
             !gm.tieba.tabswitch.dao.Preferences.getBoolean(enabledKey)
         ) return emptyList()
         return getKeywords()

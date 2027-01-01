@@ -3,6 +3,7 @@ package gm.tieba.tabswitch.hooker.eliminate
 import gm.tieba.tabswitch.bridge.XC_MethodHook
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
+import gm.tieba.tabswitch.hooker.deobfuscation.DeobfuscationHelper
 import gm.tieba.tabswitch.logBoth
 import java.lang.reflect.Method
 
@@ -20,7 +21,8 @@ class RedTip : XposedContext(), IHooker {
 
     override fun hook() {
         // 逐点隔离: 单个类/方法随宿主版本缺失时, 只降级该点, 不让整个 hooker 失效;
-        // 失败留痕对齐"底栏红点"分支——静默吞掉会让漂移只能靠"功能没生效"倒查
+        // 失败留痕覆盖除"底栏红点"外的全部分支——底栏红点主名漂移时静默换候选名 e
+        // 重试, 两个候选全失败才会整体失效, 该分支的漂移靠"红点没隐藏"倒查
         runCatching {
             hookReplaceMethod(
                 "com.baidu.tieba.homepage.framework.indicator.PagerSlidingTabStrip",
@@ -46,19 +48,16 @@ class RedTip : XposedContext(), IHooker {
             ) { param -> safeNoOp(param) }
         }.onFailure { logBoth("RedTip: HomeTabBarView.setShowConcernRedTip 注册失败 -- $it") }
 
-        //底栏红点
+        // 23.1.1.0 换肤重绘改为 h()，e(float) 返回尺寸，不能按名称替换。
         runCatching {
-            hookReplaceMethod(
-                "com.baidu.tbadk.core.view.MessageRedDotView",
-                "onChangeSkinType"
-            ) { param -> safeNoOp(param) }
-        }.onFailure {
-            runCatching {
-                hookReplaceMethod(
-                    "com.baidu.tbadk.core.view.MessageRedDotView",
-                    "e"
-                ) { param -> safeNoOp(param) }
+            val view = findClass("com.baidu.tbadk.core.view.MessageRedDotView")
+            val name = if (DeobfuscationHelper.isTbSatisfyVersionRequirement("23.1.1.0")) "h" else "e"
+            val redraw = listOf("onChangeSkinType", name).firstNotNullOf { candidate ->
+                view.declaredMethods.singleOrNull {
+                    it.name == candidate && it.parameterTypes.isEmpty() && it.returnType == Void.TYPE
+                }
             }
-        }
+            hookReplaceMethod(redraw) { null }
+        }.onFailure { logBoth("RedTip: MessageRedDotView 换肤方法注册失败 -- $it") }
     }
 }

@@ -1,5 +1,6 @@
 package gm.tieba.tabswitch.bridge
 
+import gm.tieba.tabswitch.hooker.eliminate.PurgeAdScoring
 import gm.tieba.tabswitch.hooker.extra.blockPostGesture
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
@@ -107,7 +108,7 @@ class CallbackInterceptorTest {
             @Suppress("UNCHECKED_CAST")
             override fun proceed(args: Array<Any>): Any? {
                 proceedCount++
-                if (args != null) mArgs = args as Array<Any?>
+                mArgs = args as Array<Any?>
                 // 真实框架把原方法异常原样上抛(不包 InvocationTargetException),
                 // 反射调用需解包对齐该契约
                 return try {
@@ -125,6 +126,18 @@ class CallbackInterceptorTest {
     private fun targetMethod(): Method = FakeTarget::class.java.getDeclaredMethod("greet", String::class.java)
 
     private fun throwingMethod(): Method = FakeTarget::class.java.getDeclaredMethod("boom")
+
+    @Test
+    fun commentSurveySkipsBlockConstructionOnEveryCall() {
+        val parser = FakeTarget::class.java
+        val method = parser.getDeclaredMethod("buildBlock", String::class.java, Map::class.java)
+        val hooker = captureInstallation { PurgeAdScoring.hookPbNpsParser(parser, String::class.java) }
+        repeat(2) {
+            val chain = FakeChain(method, null, arrayOf("survey", emptyMap<String, String>()))
+            assertEquals(null, hooker.intercept(chain))
+            assertEquals(0, chain.proceedCount)
+        }
+    }
 
     @Test
     fun postGestureBlockSkipsVoidOriginOnEveryCall() {
@@ -245,6 +258,11 @@ class CallbackInterceptorTest {
     /** 被 hook 的目标类: JVM 上真实可反射调用, 不涉及宿主类。 */
     @Suppress("unused")
     class FakeTarget {
+        companion object {
+            @JvmStatic
+            fun buildBlock(post: String, params: Map<String, String>): String = "block:$post"
+        }
+
         fun onGesture(data: String) = Unit
         fun greet(name: String): String = "hello $name"
         fun boom(): String = throw IllegalStateException("origin boom")

@@ -1,6 +1,7 @@
 package gm.tieba.tabswitch.hooker.extra
 
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.hookSafely
 import gm.tieba.tabswitch.hooker.IHooker
 
@@ -21,7 +22,9 @@ class ForbidDoubleClickPraise : XposedContext(), IHooker {
         }
 
         hookSafely("ForbidDoubleClickPraise", "PbFragment 首楼双击通知") {
-            val fragment = findClass("com.baidu.tieba.pb.pb.main.PbFragment")
+            // 23.1.1.0 已移除旧 PbFragment，首楼走下方 PageBrowser。
+            val fragment = XposedHelpers.findClassIfExists("com.baidu.tieba.pb.pb.main.PbFragment", sClassLoader)
+                ?: return@hookSafely
             for (name in listOf("ac", "Tb")) {
                 val method = runCatching {
                     fragment.getDeclaredMethod(
@@ -40,19 +43,19 @@ class ForbidDoubleClickPraise : XposedContext(), IHooker {
             if (doubleClickEntry != null) blockPostGesture(doubleClickEntry, "首楼双击动画通知")
         }
 
-        // PageBrowser 的 HEADER 将实际首楼双击收敛到 j1(rawX, rawY, false)，并在其中发送点赞。
-        // 三版依次为 dhd / ocd / f2d，完整参数形状逐点验证后注册，避免仅凭混淆名挂错。
+        // 23.1.1.0 wld.f3 与旧版 j1 都由双击传入屏幕坐标和 false，方法内执行点赞。
         hookSafely("ForbidDoubleClickPraise", "PageBrowser 首楼双击点赞") {
-            val method = listOf("dhd", "ocd", "f2d").firstNotNullOfOrNull { name ->
+            val routes = listOf("wld" to "f3", "dhd" to "j1", "ocd" to "j1", "f2d" to "j1")
+            val method = routes.firstNotNullOfOrNull { (name, entry) ->
                 runCatching {
                     findClass("com.baidu.tieba.$name").getDeclaredMethod(
-                        "j1",
+                        entry,
                         Int::class.javaPrimitiveType,
                         Int::class.javaPrimitiveType,
                         Boolean::class.javaPrimitiveType
-                    )
+                    ).takeIf { it.returnType == Void.TYPE && !java.lang.reflect.Modifier.isStatic(it.modifiers) }
                 }.getOrNull()
-            } ?: error("三版 PageBrowser HEADER 均未找到 j1(int,int,boolean)")
+            } ?: error("PageBrowser HEADER 未找到 f3/j1(int,int,boolean)")
             blockPostGesture(method, "PageBrowser 首楼双击点赞")
         }
     }

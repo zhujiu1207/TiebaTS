@@ -41,13 +41,170 @@ class Fs9ApiTest {
         fields.getValue("keyMethod").set(null, Card::class.java.getMethod("getKey"))
         fields.getValue("payloadMethod").set(null, Card::class.java.getMethod("getPayload"))
         fields.getValue("resolved").set(null, true)
-        Fs9Api.beginFilterPass()
     }
 
     @After
     fun restoreBindings() {
         fields.forEach { (name, field) -> field.set(null, previous[name]) }
-        Fs9Api.beginFilterPass()
+    }
+
+    @Test
+    fun commentSubmissionFiltersStandaloneAndNestedSurveysBetweenReplies() {
+        val normal = Card("comment_floor")
+        val score = Card("comment_scoring")
+        val survey = Card("nps_card")
+        val nested = Card("common_card", Payload(listOf(survey)))
+        val reply = Card("comment_floor")
+        val cards = listOf(
+            null, normal, Card("ad_card_head"), Card("fun_ad_card_1"), score, survey, nested,
+            Card("common_card", Payload(listOf(Card("pb_nps_card_123")))), reply,
+        )
+        val isAd = PurgeAd()::isAdKey
+        assertEquals(listOf(null, normal, reply), PurgeAdPostPage.filterCommentCards(cards, isAd))
+        assertEquals(emptyList<Card>(), PurgeAdPostPage.filterCommentCards(listOf(nested), isAd))
+    }
+
+    @Test
+    fun commentSubmissionKeepsUnrelatedScoresAndSimilarKeys() {
+        val original = listOf(
+            Card("comment_floor"), Card("pb_nps_card_other"), Card("nps_card_other"),
+            Card("common_card", Payload(listOf(Card("feed_score")))),
+        )
+        assertSame(original, PurgeAdPostPage.filterCommentCards(original, PurgeAd()::isAdKey))
+    }
+
+    @Test
+    fun nestedCommentBatchesRestoreAndReleaseTheirMemoEvenOnFailure() {
+        Fs9Api.withFilterPass {
+            val outer = requireNotNull(Fs9Api.currentPass())
+            outer.hotTopics[this] = false
+            runCatching { Fs9Api.withFilterPass { error("test") } }
+            assertSame(outer, Fs9Api.currentPass())
+            assertEquals(false, Fs9Api.currentPass()?.hotTopics?.get(this))
+        }
+        assertNull(Fs9Api.currentPass())
+    }
+
+    @Test
+    fun homeFiltersHandleFlatAndWrappedCardsWithoutDroppingNeighbors() {
+        class Tag(val text: CharSequence)
+        val home = HomeFeedFilter()
+        fun head(key: String, value: String) = Card("feed_head", Head(mapOf(key to value)))
+        val normalHead = head("card_type", "normal")
+        val normal = listOf(normalHead, Card("title"), Card("social_bar"))
+        val help = head("card_type", "question_good")
+        val reply = head("card_type", "commentForwardCard")
+        val live = LivePostFilter().spec
+        val video = PurgeVideo().spec
+        val cases = listOf(
+            home.help to help,
+            home.help to head("card_type", "question_feelyou"),
+            home.reply to reply,
+            home.both to reply,
+            live to head("recom_type", "3"),
+            live to Card("live"),
+            video to Card("video"),
+            video to Card("video_ad"),
+            video to Card("feed_ad_video"),
+            BountyPostFilter().spec to head("card_type", "ugcBonusThread"),
+            LotteryPostFilter().spec to Card("feed_tag", Tag("抽奖")),
+            VotingPostFilter().spec to Card("card_multi_vote"),
+            ScorePostFilter().spec to Card("feed_score_mount"),
+        )
+        for ((filter, target) in cases) {
+            val parts = if (target.key == "feed_head") listOf(target) else listOf(normalHead, target)
+            val post = parts + Card("abstract") + Card("card_interact_bar")
+            val wrapped = Card("common_card", Payload(post))
+            val mixed = normal + post + wrapped + null + normal
+            for (inner in listOf(false, true)) {
+                assertSame(normal, Fs9Api.filterTemplateList(normal, inner, filter))
+                assertEquals(normal + null + normal, Fs9Api.filterTemplateList(mixed, inner, filter))
+                assertEquals(emptyList<Card>(), Fs9Api.filterTemplateList(post, inner, filter))
+            }
+        }
+        val mixed = listOf(help, reply, normalHead)
+        assertEquals(listOf(reply, normalHead), Fs9Api.filterTemplateList(mixed, false, home.help))
+        assertEquals(listOf(help, normalHead), Fs9Api.filterTemplateList(mixed, false, home.reply))
+        assertEquals(listOf(normalHead), Fs9Api.filterTemplateList(mixed, false, home.both))
+    }
+
+    @Test
+    fun flatPostsKeepTheirBoundariesWithOrWithoutAHead() {
+        val cases = listOf(
+            PurgeVideo().spec to "video",
+            LivePostFilter().spec to "live",
+            VotingPostFilter().spec to "card_multi_vote",
+            ScorePostFilter().spec to "feed_score_mount",
+        )
+        val normal = listOf(Card("feed_head"), Card("title"), Card("social_bar"))
+        val boundaries = listOf(null, Card("unknown"), Card("common_card"), Card("stagger_card"))
+        for ((filter, key) in cases) {
+            val body = listOf(Card("title"), Card("feed_danmaku"), Card(key), Card("feed_guide"))
+            val headed = listOf(Card("feed_head")) + body + Card("card_interact_bar")
+            val headless = body + Card("social_bar")
+            for (inner in listOf(false, true)) {
+                assertEquals(normal, Fs9Api.filterTemplateList(headless + normal, inner, filter))
+                assertEquals(normal, Fs9Api.filterTemplateList(normal + headless + headed, inner, filter))
+                assertEquals(normal, Fs9Api.filterTemplateList(body + normal, inner, filter))
+                for (boundary in boundaries) {
+                    val keep = listOf(Card("title"), boundary)
+                    val tail = listOf(boundary, Card("abstract"), Card("social_bar"))
+                    assertEquals(keep + tail, Fs9Api.filterTemplateList(keep + body + tail, inner, filter))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun questionItemsOnlyFollowTheHelpSwitch() {
+        val home = HomeFeedFilter()
+        val question = Card("quest_card_item")
+        val keep = listOf(Card("feed_head"), Card("title"), Card("quest_card_item_similar"))
+        val tail = listOf(Card("abstract"), Card("social_bar"))
+        val source = keep + question + tail + Card("common_card", Payload(listOf(question))) +
+            Card("stagger_card", Payload(listOf(question)))
+        for (inner in listOf(false, true)) {
+            assertSame(source, Fs9Api.filterTemplateList(source, inner, home.reply))
+            assertSame(source, Fs9Api.filterTemplateList(source, inner, BountyPostFilter().spec))
+            for (filter in listOf(home.help, home.both)) {
+                assertEquals(keep + tail, Fs9Api.filterTemplateList(source, inner, filter))
+            }
+        }
+    }
+
+    @Test
+    fun independentCardsStopAtPostBoundaries() {
+        val before = listOf(Card("feed_head"), Card("title"))
+        val after = listOf(Card("unknown"), Card("feed_head"), Card("abstract"))
+        val cases = listOf(
+            PurgeVideo().spec to "video_card",
+            LivePostFilter().spec to "live_card",
+            VotingPostFilter().spec to "card_vote",
+        )
+        for ((filter, key) in cases) {
+            val mixed = before + Card(key) + after
+            assertEquals(before + after, Fs9Api.filterTemplateList(mixed, true, filter))
+        }
+    }
+
+    @Test
+    fun lotterySegmentsRespectPostBoundariesAfterEarlierRemoval() {
+        class Tag(val text: CharSequence)
+        val lottery = LotteryPostFilter().spec
+        val hit = Card("feed_tag", Tag("抽奖"))
+        val body = listOf(Card("title"), hit, Card("pic"), Card("social_bar"))
+        val headed = listOf(Card("feed_head")) + body
+        val normal = Card("normal")
+        val composite = Card("common_card", Payload(listOf(Card("title"))))
+        for (inner in listOf(true, false)) {
+            assertEquals(emptyList<Card>(), Fs9Api.filterTemplateList(headed, inner, lottery))
+            assertEquals(emptyList<Card>(), Fs9Api.filterTemplateList(body, inner, lottery))
+            val mixed = headed + normal + body + normal + null + composite
+            assertEquals(listOf(normal, normal, null, composite), Fs9Api.filterTemplateList(mixed, inner, lottery))
+            val keep = listOf(Card("feed_head"), Card("title"), Card("card_interact_bar"))
+            assertSame(keep, Fs9Api.filterTemplateList(keep, inner, lottery))
+            assertEquals(keep, Fs9Api.filterTemplateList(body + keep, inner, lottery))
+        }
     }
 
     @Test

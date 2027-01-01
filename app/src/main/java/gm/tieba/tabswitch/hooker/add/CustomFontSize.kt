@@ -93,7 +93,8 @@ class CustomFontSize : XposedContext(), IHooker {
             ) { param -> scaleResult(param, KEY_REPLY_SCALE) }
         }
 
-        // 楼中楼二级窗口（H5）：TbWebView.loadUrl before 设 textZoom。
+        // 楼中楼二级窗口（H5）：TbWebView.loadUrl after 设 textZoom（必须 after——
+        // before 时 getInnerWebView 仍为 null，见类头注释与 applySubPbTextZoom）。
         hookSafely(key(), "lzl_hybrid_textzoom") {
             hookAfterMethod(
                 "com.baidu.tieba.browser.TbWebView", "loadUrl", String::class.java
@@ -121,6 +122,8 @@ class CustomFontSize : XposedContext(), IHooker {
     // 无参）免疫同名异义，单类失败降级留痕不影响其余候选。
     private fun hookFirstFloorHelper() {
         val helpers = arrayOf(
+            // 23.1.1.0 ake.c() 保留 TbFontScaleUtil 灰测和 TbConfig 回退分支。
+            "com.baidu.tieba.ake",
             "com.baidu.tieba.lke", "com.baidu.tieba.jfe",
             "com.baidu.tieba.i4e", "com.baidu.tieba.c3e"
         )
@@ -162,32 +165,20 @@ class CustomFontSize : XposedContext(), IHooker {
     // 默认值，重新按档位缩放）；旧版无此方法自动跳过，兼容窗口内两代行为一致。
     private fun hookTitleControllers() {
         val controllers = arrayOf(
-            "com.baidu.tieba.u8e", "com.baidu.tieba.v3e",
+            "com.baidu.tieba.u9e", "com.baidu.tieba.u8e", "com.baidu.tieba.v3e",
             "com.baidu.tieba.ysd", "com.baidu.tieba.wrd"
         )
         controllers.forEach { className ->
             runCatching {
                 val clazz = findClass(className)
                 var hooked = 0
-                // g(): 标题视图构建入口（public void 无参，按名 hookAllMethods +
-                // 形状过滤免疫同名异义）
+                // 23.1.1.0 u9e 在 f() 构建标题、h() 重设字号。旧版同名类没有标题字段。
+                val title = clazz.declaredFields.firstOrNull { it.name == "d" } ?: return@runCatching
+                if (!TextView::class.java.isAssignableFrom(title.type)) return@runCatching
+                val titleMethods = if (className == "com.baidu.tieba.u9e") setOf("f", "h") else setOf("g", "i")
                 clazz.declaredMethods.filter { m ->
-                    m.name == "g" && m.parameterTypes.isEmpty() &&
-                        m.returnType == Void.TYPE &&
-                        !java.lang.reflect.Modifier.isStatic(m.modifiers)
-                }.forEach { m ->
-                    hookAfterMethod(m) { param ->
-                        applyTitleStyle(param.thisObject)
-                    }
-                    hooked++
-                }
-                // 无参 void i(): 23.0.0.2 新增的标题字号重设入口（宿主 2001315
-                // 消息链调用），after 重新缩放。按"无参+void+非静态"形状探测,
-                // 旧版同名 i(BdTypeRecyclerView) 双参方法不命中, 自动跳过
-                clazz.declaredMethods.filter { m ->
-                    m.name == "i" && m.parameterTypes.isEmpty() &&
-                        m.returnType == Void.TYPE &&
-                        !java.lang.reflect.Modifier.isStatic(m.modifiers)
+                    m.name in titleMethods && m.parameterTypes.isEmpty() &&
+                        m.returnType == Void.TYPE && !java.lang.reflect.Modifier.isStatic(m.modifiers)
                 }.forEach { m ->
                     hookAfterMethod(m) { param ->
                         applyTitleStyle(param.thisObject)
@@ -372,9 +363,11 @@ class CustomFontSize : XposedContext(), IHooker {
         /**
          * 宿主 toast 加宽（审查轮新增）：BdUtilHelper.showToast after。反射取
          * BdUtilHelper.mToast（Toast 实例，showToast 内已创建并 show）的 view，
-         * 递归找其中 TextView 放宽 minLines/maxLines 与最小宽度。视图未就绪
-         * （系统路径或重建中）时静默跳过——提示仍能显示，只是宽度回落宿主默认。
-         * 加宽上限 = 屏宽 - 40dp 边距，toast 仍整体居中（宿主 setGravity(17)），
+         * 递归找其中 TextView 放宽 maxLines 与最小宽度（minLines 不动——放宽它
+         * 会把单行提示强行拉高）。视图未就绪（系统路径或重建中）时静默跳过——
+         * 提示仍能显示，只是宽度回落宿主默认。
+         * 加宽上限 = 屏宽 - 120dp 边距（逐轮实测收敛值，40/60/80dp 均压页面箭头，
+         * 见下方内联注释），toast 仍整体居中（宿主 setGravity(17)），
          * 不会向右溢出遮挡页面内容。
          */
         @JvmStatic
@@ -553,9 +546,7 @@ class CustomFontSize : XposedContext(), IHooker {
             }
 
             val alert = android.app.AlertDialog.Builder(activity, getDialogTheme(getContext()))
-                // 标题 = 能力边界说明(用户指定): 弹窗即以"注意事项"为标题, 滑条
-                // 内容紧随其下
-                .setTitle("注意：对疑似含AI内容帖子无效")
+                .setTitle("自定义帖子字体大小")
                 .setView(listLayout)
                 .setNegativeButton(activity.getString(android.R.string.cancel), null)
                 .setPositiveButton(activity.getString(android.R.string.ok), null)
@@ -569,7 +560,6 @@ class CustomFontSize : XposedContext(), IHooker {
                     putBoolean(KEY_SWITCH, true)
                     alert.dismiss()
                     // 主键从关到开: 本进程 hooker 可能未注册, 字号钩子未必生效。
-                    // 保存提示只报保存结果(能力边界说明已在弹窗内展示, 不重复)
                     val tip = if (!wasOn) {
                         "已保存，如未生效请重启贴吧"
                     } else {

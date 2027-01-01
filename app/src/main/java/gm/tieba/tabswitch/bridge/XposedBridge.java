@@ -59,22 +59,6 @@ public final class XposedBridge {
         sFallbackLogSink = sink;
     }
 
-    /**
-     * 从方法签名生成稳定的 hook 标签，如 {@code "com.baidu.tieba.X->a"}。
-     * 仅供日志排查时人工比对 dex，无运行时用途。
-     */
-    public static String tagOf(Executable executable) {
-        try {
-            String cls = executable.getDeclaringClass().getName();
-            String name = executable instanceof Method
-                    ? executable.getName()
-                    : "<init>";
-            return cls + "->" + name;
-        } catch (Throwable ignored) {
-            return "hook";
-        }
-    }
-
     public static void attach(XposedModule module) {
         sModule.set(module);
     }

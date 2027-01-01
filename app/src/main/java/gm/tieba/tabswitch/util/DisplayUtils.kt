@@ -69,11 +69,6 @@ fun dipToPx(context: Context, dipValue: Float): Int {
     return (dipValue * scale).roundToInt()
 }
 
-fun pxToDip(context: Context, pxValue: Float): Int {
-    val scale = context.resources.displayMetrics.density
-    return (pxValue / scale).roundToInt()
-}
-
 fun getDisplayWidth(context: Context): Int? {
     return context.resources?.displayMetrics?.widthPixels
 }

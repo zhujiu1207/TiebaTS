@@ -83,6 +83,8 @@ class PurgeChatFloat : XposedContext(), IHooker {
     // 排在后面的旧名形状校验不通过自动跳过, 仅多一条启动 diag
     private fun hookTopNotifyFactory(): Boolean {
         for (factoryName in listOf(
+            // 23.1.1.0 d47.i(TopNotifyData,z59.e) 返回横幅 n37。
+            "com.baidu.tieba.d47",
             "com.baidu.tieba.o27", "com.baidu.tieba.v17", "com.baidu.tieba.pt6",
             "com.baidu.tieba.ws6", "com.baidu.tieba.vs6", "com.baidu.tieba.ls6",
             "com.baidu.tieba.es6"

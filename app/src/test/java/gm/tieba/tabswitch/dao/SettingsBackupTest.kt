@@ -283,6 +283,17 @@ class SettingsBackupTest {
     }
 
     @Test
+    fun postFiltersRoundTripIndependentBooleanSwitches() {
+        val main = PostFilterSetting.entries.associate { it.key to true }
+        val forum = PostFilterSetting.entries.associate { it.forumKey to (it.ordinal % 2 == 0) }
+        val prefs = main + forum
+        assertEquals(20, prefs.size)
+        assertEquals(prefs, SettingsBackup.parseBackup(SettingsBackup.buildBackupJson(prefs)).entries)
+        val malformed = main + forum.mapValues { "true" }
+        assertEquals(main, SettingsBackup.parseBackup(SettingsBackup.buildBackupJson(malformed)).entries)
+    }
+
+    @Test
     fun similarThreadSwitchRequiresABooleanInBothBackupFormats() {
         val key = "purge_similar_thread"
         for (version in 1..SettingsBackup.FORMAT_VERSION) {

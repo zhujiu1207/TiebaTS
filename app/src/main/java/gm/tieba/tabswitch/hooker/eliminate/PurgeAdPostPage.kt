@@ -3,8 +3,11 @@ package gm.tieba.tabswitch.hooker.eliminate
 import gm.tieba.tabswitch.XposedContext.Companion.findClass
 import gm.tieba.tabswitch.XposedContext.Companion.hookBeforeMethod
 import gm.tieba.tabswitch.XposedContext.Companion.hookReplaceMethod
+import gm.tieba.tabswitch.XposedContext.Companion.logHookError
 import gm.tieba.tabswitch.bridge.XposedHelpers
+import gm.tieba.tabswitch.hookSafely
 import gm.tieba.tabswitch.logBoth
+import gm.tieba.tabswitch.util.Logger
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
@@ -12,6 +15,13 @@ import java.util.concurrent.ConcurrentHashMap
 // 帖子页列表广告 + 帖子页广告网络请求层。从 PurgeAd 原文搬移（逐字保留注释）。
 // isPostAdItem 判定的两块缓存（首楼推荐类/getType 方法）随本对象走，
 // 判定入口为本对象的 filterPostAdList（FeedListPipeline 与列表入口均经它进入）。
+//
+// 评论区广告腿(2026-12-25 新增): 用户反馈帖子页评论区混入 funad 应用下载卡
+// ("寻物大侦探"伪装楼层形态)。评论区外层列表经 CommentListFragment 灌入
+// CommentTemplateAdapter —— submitList(List,Runnable) 全量 + O(List) 首次增量
+// 两条路均直接更新评论集合，不走 TemplateAdapter.setList。兼容窗口三版
+// submitList:305 / O:251 分别是唯一的 void(List,Runnable) / void(List) 实例方法。
+// 两个入口均直接写入列表，追加时也要过滤问卷。
 internal object PurgeAdPostPage {
 
     // TypeAdapter/RecyclerViewTypeAdapter 的数据入口: 唯一的 void(List) 实例方法
@@ -130,6 +140,42 @@ internal object PurgeAdPostPage {
             typeMethodCache[clazz] = NO_METHOD
             null
         }
+    }
+
+    // ---------- 评论区广告腿(CommentTemplateAdapter 两灌入入口) ----------
+
+    internal fun filterCommentCards(list: List<*>?, isAdKey: (String) -> Boolean): List<*>? {
+        if (list.isNullOrEmpty() || !Fs9Api.resolve()) return list
+        val diagnose = Logger.isEnabled()
+        // 评论可从深链直接进入，独立绑定接口并在本次提交结束时释放卡片。
+        return Fs9Api.withFilterPass {
+            Fs9Api.filterCopy(list) { item ->
+                if (item == null) return@filterCopy false
+                val key = Fs9Api.cardKey(item) ?: return@filterCopy false
+                if (diagnose) PurgeAdFeedCards.logCommentKey(key, item)
+                val ad = runCatching { isAdKey(key) }
+                    .onFailure { logHookError("comment-ad", it) }.getOrDefault(false)
+                ad || runCatching { PurgeAdScoring.isCommentScoringCard(item, key) }
+                    .onFailure { logHookError("comment-scoring", it) }.getOrDefault(false)
+            }
+        }
+    }
+
+    internal fun blockCommentCards(isAdKey: (String) -> Boolean) {
+        fun install(tag: String, vararg params: Class<*>) {
+            hookSafely("CommentTemplateAdapter", tag) {
+                val adapter = findClass(PurgeAdKeys.COMMENT_TEMPLATE_ADAPTER)
+                val method = adapter.declaredMethods.single { md ->
+                    !Modifier.isStatic(md.modifiers) && md.returnType == Void.TYPE &&
+                        md.parameterTypes.contentEquals(params)
+                }
+                hookBeforeMethod(method) { param ->
+                    param.args[0] = filterCommentCards(param.args[0] as? List<*>, isAdKey)
+                }
+            }
+        }
+        install("submitList", List::class.java, Runnable::class.java)
+        install("O", List::class.java)
     }
 
     // ---------- 帖子页广告网络请求层 ----------

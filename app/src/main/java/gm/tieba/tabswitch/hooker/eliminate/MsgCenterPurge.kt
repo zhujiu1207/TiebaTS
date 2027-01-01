@@ -169,8 +169,11 @@ class MsgCenterPurge : XposedContext(), IHooker {
             try {
                 val list = param.result as? List<*> ?: return@hookAfterMethod
                 if (list.isEmpty()) return@hookAfterMethod
-                // filterCopy 无命中即返回原列表不写回(等价原"先扫命中再分配"口径);
-                // 谓词内的 forumId 记录是剔除动作的伴生侧效, 仅对命中条目执行
+                // filterCopy 无命中返回原列表引用、含 null 条目时命中与否都会重建
+                // (本腿谓词对 null 返回 true=剔除): 与 purgeForumBroadcast 的
+                // "先判命中再分配"不同, 本腿接受 null 条目随重建一并剔除(吧广场
+                // 频道数据无 null 依赖), 不做预扫; forumId 记录是剔除动作的伴生
+                // 侧效, 仅对命中条目执行
                 param.result = Fs9Api.filterCopy(list) { item ->
                     if (item == null) return@filterCopy true
                     val hit = isBroadcastChannelData(item, titles)

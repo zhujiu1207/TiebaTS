@@ -7,24 +7,17 @@ import gm.tieba.tabswitch.bridge.XposedHelpers.ClassNotFoundError
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.dao.Preferences.getBoolean
 import gm.tieba.tabswitch.hooker.IHooker
-import gm.tieba.tabswitch.hooker.Obfuscated
-import gm.tieba.tabswitch.hooker.deobfuscation.Matcher
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.findFirstMethodByExactReturnType
 import gm.tieba.tabswitch.util.getAssetFileContent
 
-class PurgeEnter : XposedContext(), IHooker, Obfuscated {
+class PurgeEnter : XposedContext(), IHooker {
 
     private val mHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var mPollRunnable: Runnable? = null
 
     override fun key(): String {
         return "purge_enter"
-    }
-
-    override fun matchers(): List<Matcher> {
-        // 22.11 移除了 enterForum.recforum 推荐体系和 enter_forum_login_tip 字符串，规则不再可用
-        return emptyList()
     }
 
     override fun hook() {

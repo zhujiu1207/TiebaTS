@@ -1,6 +1,7 @@
 package gm.tieba.tabswitch.hooker.eliminate
 
 import gm.tieba.tabswitch.XposedContext
+import gm.tieba.tabswitch.dao.PostFilterSetting
 import gm.tieba.tabswitch.hooker.IHooker
 import org.json.JSONObject
 
@@ -17,15 +18,14 @@ import org.json.JSONObject
 // PurgeVideo/HotPostFilter 相同(FeedListPipeline 收敛注册)。
 class GamePromoPostFilter : XposedContext(), IHooker {
 
-    override fun key(): String {
-        return "purge_game_promo_post"
-    }
+    private val setting = PostFilterSetting.GAME_PROMO
+    override fun key(): String = setting.key
 
     override fun hook() {
         // 列表入口 hook 统一走 FeedListPipeline(单 hook 多阶段链), 此处只注册阶段。
         // FeedTemplateAdapter.P/R 也转调 setList，外层只移除命中的帖子。
-        FeedListPipeline.register { list, owner, entry ->
-            filterGameFeedList(list, entry == "setList" && !Fs9Api.isOuterFeedAdapter(owner))
+        FeedListPipeline.registerPostFilter(setting) { list, owner, entry ->
+            filterGameFeedList(list, Fs9Api.isInnerList(owner, entry))
         }
     }
 
@@ -51,25 +51,9 @@ class GamePromoPostFilter : XposedContext(), IHooker {
     // JSON 解析结果按 Map 实例做 per-pass memo(机制同 Fs9Api.PassMemo): 管线一轮内
     // 同一载荷 Map 会被重复传入, 每次 JSONObject 解析都是 O(串长) 的小分配;
     // 解析结果对同一 Map 实例在一代内恒定(只读判定), 含 null 负结果一并缓存
-    private class GameExtMemo {
-        var generation = -1L
-        val buttonNames = java.util.IdentityHashMap<Any, String?>()
-
-        fun maybeReset(current: Long) {
-            if (generation != current) {
-                generation = current
-                buttonNames.clear()
-            }
-        }
-    }
-
-    private val sGameExtMemo = object : ThreadLocal<GameExtMemo>() {
-        override fun initialValue(): GameExtMemo = GameExtMemo()
-    }
-
     private fun findPromotionButtonName(map: Map<*, *>): String? {
-        val memo = sGameExtMemo.get()!!.also { it.maybeReset(Fs9Api.currentPassGeneration()) }
-        if (memo.buttonNames.containsKey(map)) return memo.buttonNames[map]
+        val names = Fs9Api.currentPass()?.buttonNames
+        if (names != null && names.containsKey(map)) return names[map]
         val direct = map[BUTTON_NAME_KEY]?.toString()?.trim()
         val result = if (!direct.isNullOrEmpty()) {
             direct
@@ -79,7 +63,7 @@ class GamePromoPostFilter : XposedContext(), IHooker {
                 JSONObject(gameExt).optString(BUTTON_NAME_KEY).trim().takeIf { it.isNotEmpty() }
             }.getOrNull()
         }
-        memo.buttonNames[map] = result
+        names?.put(map, result)
         return result
     }
 

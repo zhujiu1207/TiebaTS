@@ -5,8 +5,6 @@ import android.os.Bundle
 import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
-import gm.tieba.tabswitch.hooker.Obfuscated
-import gm.tieba.tabswitch.hooker.deobfuscation.Matcher
 import gm.tieba.tabswitch.logBoth
 
 /**
@@ -19,14 +17,10 @@ import gm.tieba.tabswitch.logBoth
  * 故同时在 Instrumentation.execStartActivity(所有 start 的汇聚点)拦截; 并兜底: 弹窗仍被
  * 拉起时在其 onResume 立即 finish。
  */
-class HideSignPopup : XposedContext(), IHooker, Obfuscated {
+class HideSignPopup : XposedContext(), IHooker {
 
     override fun key(): String {
         return "hide_sign_popup"
-    }
-
-    override fun matchers(): List<Matcher> {
-        return listOf<Matcher>()
     }
 
     private fun isSignPopupIntent(intent: Intent?): Boolean {

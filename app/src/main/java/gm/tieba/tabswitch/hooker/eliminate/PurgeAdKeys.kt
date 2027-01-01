@@ -7,8 +7,6 @@ internal object PurgeAdKeys {
     // ForbidAd4TieBa FeedAdHook 的广告模板键集合
     internal val AD_KEYS = setOf(
         "video_ad", "feed_ad_video", "frs_empty_advert",
-        "ad_card_head", "ad_card_title", "ad_card_single_pic", "ad_card_multi_pic",
-        "ad_card_video", "ad_card_amount_download", "ad_card_interact",
         "commerce", "banner", "game"
     )
 
@@ -69,7 +67,8 @@ internal object PurgeAdKeys {
     // TRANSLATION_Y/ALPHA ObjectAnimator 即原 show; 22.15.5.0 的 t2 在本版已被
     // 带参 t2(pu9)(setupDownloadButton)占用, 无参过滤自动落空; 类未 strip
     // metadata, 源码 d2 表方法名仍为 "showFloatingBar" 旁证)
-    internal val GAME_FLOATING_BAR_SHOW_METHODS = arrayOf("showFloatingBar", "v2", "s2", "t2")
+    // 23.1.1.0 M2() 将 TbFloatingBar 设为可见并启动动画，v2 改为带参静态方法。
+    internal val GAME_FLOATING_BAR_SHOW_METHODS = arrayOf("M2", "showFloatingBar", "v2", "s2", "t2")
 
     internal const val FLOATING_BAR_VIEW = "com.baidu.tieba.feed.component.view.TbFloatingBar"
     internal const val BUSINESS_PROMOT_BIZ = "com.baidu.tieba.forum.hybrid.biz.BusinessPromotBiz"
@@ -94,13 +93,18 @@ internal object PurgeAdKeys {
     //   bawu_score_card  吧内热门"核心吧友专属"打分卡(22.15 qe9/kia/CardBawuScoreView,
     //                    经 LayoutFactory 分发键 bawu_feedback_card → ao9 解析; 22.11~22.14
     //                    同键异类 nb9/vc9/aga/lha, 键本身五版本一致)
-    //   comment_scoring  帖子内"您认为当前评论区的氛围如何"打分卡(22.12 起存在:
+    //   comment_scoring  评论区原生打分卡(22.12 起存在:
     //                    22.12 x7d/l3d, 22.13 o9d/k3d, 22.14 vbd/r5d, 22.15 xcd/wcd,
-    //                    22.15.5.0 nnd/ond, 经 CommentTemplateAdapter.submitList 灌入;
+    //                    22.15.5.0 nnd/ond, 23.0.1.0 isd/jsd;
     //                    22.11 无此键)
-    //   nps_card         不是模板卡键: PbNpsCardParser 生成的列表键为
-    //                    pb_nps_card_<card_id>, 按动态前缀单独识别。
     internal val SCORING_TEMPLATE_KEYS = setOf("bawu_score_card", "comment_scoring")
+
+    // 22.15.1.1 / 22.15.5.0 / 23.0.1.0: PbNpsCardParser 生成的 pb_nps_card_<id>
+    // 是区块 ID，评论列表拿到的是区块内的模板，可能再包一层 common_card。
+    // 组件 ve9 / no9 / hq9 的 b() 均返回 nps_card，仅在评论区按此键过滤。
+    internal const val PB_NPS_CARD_PARSER = "com.baidu.tieba.pb.data.block.PbNpsCardParser"
+    internal const val PB_NPS_CARD_KEY = "nps_card"
+    internal const val POST_PROTO = "tbclient.Post"
     internal const val NPS_CARD_KEY_PREFIX = "pb_nps_card_"
 
     internal fun isDynamicNpsCardKey(key: String): Boolean {
@@ -116,4 +120,8 @@ internal object PurgeAdKeys {
     // 兜底目标。注意共享视图 ScoringComponentView(被图片查看器评分条复用)不在此列,
     // 全局 hook 会误伤, 见 PurgeAdScoring 文件头注释
     internal const val PB_COMMENT_SCORING_VIEW = "com.baidu.tieba.pb.pagebrowser.comment.scoring.PbCommentScoringView"
+
+    // 评论区模板适配器(未混淆稳定类名): PurgeAdPostPage 评论区广告腿的灌入入口
+    // submitList(List,Runnable) 全量和 O(List) 增量共用广告、打分卡判定。
+    internal const val COMMENT_TEMPLATE_ADAPTER = "com.baidu.tieba.pb.pagebrowser.comment.ui.CommentTemplateAdapter"
 }

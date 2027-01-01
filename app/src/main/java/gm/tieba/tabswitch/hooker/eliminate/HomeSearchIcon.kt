@@ -30,8 +30,16 @@ class HomeSearchIcon : XposedContext(), IHooker {
                     forceSearchIconVisible(param.thisObject as View)
                 }
             }
-            XposedBridge.hookAllMethods(slotClass, "y", forceHook)
-            XposedBridge.hookAllMethods(slotClass, "z", forceHook)
+            // 23.1.1.0 B(int,int) 与 A(float) 汇合到 C()，旧版 y(int,int) 汇合到 z()。
+            val update = XposedHelpers.findMethodExactIfExists(slotClass, "C")
+                ?.takeIf { it.returnType == Void.TYPE }
+            if (update != null) {
+                XposedBridge.hookMethod(update, forceHook)
+            } else {
+                XposedBridge.hookAllMethods(slotClass, "y", forceHook)
+                XposedBridge.hookAllMethods(slotClass, "z", forceHook)
+            }
+
             // 冷启动直接落在推荐页顶部时 y/z 可能不会被调用, 构造完成后兜底强制一次。
             // 第 2 参运行时类名为嵌套接口 \$a: 22.11-22.14 构造器签名一致(jadx 四版本
             // 均为 (Context, ScrollTabBarLayout.a)), "SlotConfig" 只是 Kotlin @Metadata

@@ -7,7 +7,48 @@ import gm.tieba.tabswitch.dao.Preferences
 import gm.tieba.tabswitch.hooker.IHooker
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.Logger
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+
+// 调用方持有映射锁。满表只允许名单项挤出非名单缓存，已有键始终可更新。
+internal fun mergeUserMappings(
+    map: MutableMap<String, String>,
+    updates: Map<String, String>,
+    protectedKeys: () -> Set<String>
+): Boolean {
+    var changed = false
+    var victims: Iterator<String>? = null
+    for ((key, value) in updates) {
+        if (key == value || map[key] == value) continue
+        if (map.size >= 5000 && key !in map) {
+            val protected = protectedKeys()
+            if (key !in protected) continue
+            // 先取快照，避免在普通 Map 上边遍历边修改。
+            val candidates = victims ?: map.keys.filterNot { it in protected }.iterator().also { victims = it }
+            if (!candidates.hasNext()) continue
+            map.remove(candidates.next())
+        }
+        map[key] = value
+        changed = true
+    }
+    return changed
+}
+
+// 每次保存独立建批，响应和超时都回主线程结算。
+internal class ResolveBatch(ids: Set<String>) {
+    val total = ids.size
+    private val pending = ids.toMutableSet()
+    val processed: Int get() = total - pending.size
+    var saved = 0
+        private set
+
+    fun record(id: String, stored: Boolean): Boolean {
+        if (!pending.remove(id)) return false
+        if (stored) saved++
+        return pending.isEmpty()
+    }
+}
 
 // 屏蔽指定用户: 名单填个人主页展示的"ID"(User.tieba_uid, 新版统一用户 ID),
 // 按 "/" 隔开, 覆盖首页推荐/吧内帖子/楼层/楼中楼/楼层回复, 全部入口按内部
@@ -51,8 +92,8 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
             gm.tieba.tabswitch.hookSafely("UserFilter", tag, register)
         }
 
-        // 响应钩子: GetUserByTiebaUid 解析完成即写映射表(与请求发送方解耦,
-        // 宿主自身同 cmd 的查询顺带入表亦无害, 只增不减且仅本地存储)
+        // HttpClient 三版均先 setOrginalMessage 再 decode。宿主查询仍可补表，
+        // 仅本模块请求携带的原始 holder 可用于结算。
         hookSafely("TiebaUidCheck") {
             hookAfterMethod(
                 "com.baidu.tbadk.BdToken.TiebaUidCheckHttpResMsg",
@@ -64,37 +105,38 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
                     .getOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: return@hookAfterMethod
                 val internalId = runCatching { XposedHelpers.getObjectField(userData, "userId") as? String }
                     .getOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: return@hookAfterMethod
-                Companion.putMapping(tbUid, internalId)
-                Companion.onOneResolved()
+                val stored = saveMappings(mapOf(tbUid to internalId), emptyMap())
+                val target = requestTarget(param.thisObject) ?: return@hookAfterMethod
+                if (target.id == tbUid) mainHandler.post { record(target, stored) }
             }
         }
 
-        // ===== 解析弹卡静音(2026-12-24): 名单保存发起批量查询后, 宿主监听同 cmd
-        // 的响应也走"分享贴吧号"资料卡展示链——几十个 ID 连环弹卡打断操作。
-        // 展示链(23.0.1.0 实证): BdTokenController$h.onMessage → 调度器
-        // me6.e(List) → h(逐项) → f(查 YunDialogManager) → l/k → 卡项 ke6.g()
-        // → tz5.f().h(...) 真正弹窗; 22.15.5.0 同构(ge6.e→ee6.g), 22.15.1.1
-        // 同构(de6.e→be6.g), 三版反编译逐一核对。
-        // hook 点选调度器静态入口 e(List) 而非卡项 g(), 两个理由:
-        // ① 时序: onOneResolved 在响应 decode 完成即计数收口, 而宿主 onMessage
-        //   (含弹卡调度)发生在 decode 之后的另一回调——拦 g() 会在关窗后漏拦
-        //   尾巴上的卡片(ee6.g 形态 22.15.5.0 用户机实测漏卡);
-        // ② 悬挂: me6.k 先置"正在展示"WeakReference 再调 g(), no-op g() 会让
-        //   引用永不释放, 后续宿主真分享卡全部进队列不展示。
-        // e(List) 是全部卡进入调度器的唯一入口, before 整单丢弃 = 任务不进
-        // 队列, 两个问题都不存在。映射写入挂在响应类 decodeInBackGround 的
-        // after, 与展示链无关, 静音不影响入表。
-        // 调度器类名逐版轮换(de6/ge6/me6), 形状同构: 静态 e(List) + 类内
-        // PriorityQueue 字段(调度队列, 三版反编译逐一核对)。按静音窗口门控
-        // ——只在本模块发起批量解析的窗口内生效, 宿主其它入口的卡片不受影响
+        // 三版 BdTokenController$h 都监听 309702。onMessage 先复位分享状态，
+        // 再经 x() 清理剪贴板、tz5.f().e() 关闭已有卡，最后才把新卡交给调度器。
+        // 消息已在后台解码入表。这里只跳过本模块请求的分享监听，保留宿主自己的响应。
+        hookSafely("ResolveResponse") {
+            val listener = findClass("com.baidu.tbadk.BdToken.BdTokenController\$h")
+            check(listener.superclass == findClass("com.baidu.adp.framework.listener.NetMessageListener"))
+            val response = findClass("com.baidu.adp.framework.message.ResponsedMessage")
+            val onMessage = listener.getDeclaredMethod("onMessage", response)
+            check(onMessage.returnType == Void.TYPE && !java.lang.reflect.Modifier.isStatic(onMessage.modifiers))
+            hookBeforeMethod(onMessage) { param ->
+                if (requestTarget(param.args[0]) != null) param.setResult(null)
+            }
+            Logger.log("UserFilter: 解析响应隔离已挂载")
+        }
+
         hookSafely("MuteResolveCard") {
+            // 过滤用户开启时同时静音宿主的贴吧号卡。保留宿主分享状态复位及其它类型卡片。
+            val holderType = findClass(HOLDER_CLASS)
             for (candidate in SCHEDULER_CLASS_CANDIDATES) {
                 val schedCls = runCatching { findClass(candidate) }.getOrNull() ?: continue
-                val eMethod = schedCls.declaredMethods.firstOrNull { m ->
+                val hasEntry = schedCls.declaredMethods.any { m ->
                     m.parameterCount == 1 && java.util.List::class.java == m.parameterTypes[0] &&
                         m.returnType == Void.TYPE &&
                         java.lang.reflect.Modifier.isStatic(m.modifiers) && m.name == "e"
-                } ?: continue
+                }
+                if (!hasEntry) continue
                 // 形状校验: 方法体调 h(list,0) 的类才可绑(反编译三版同构实证);
                 // 拿不到字节码细节, 以"类内声明 PriorityQueue 字段"为替代形状
                 // 证据(调度队列是调度器独有结构, 同名异义类不会有)
@@ -103,7 +145,20 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
                 }
                 if (!hasQueueField) continue
                 hookBeforeMethod(schedCls, "e", java.util.List::class.java) { param ->
-                    if (Companion.sMuteCardWindow.get()) param.setResult(null)
+                    val cards = param.args[0] as? List<*> ?: return@hookBeforeMethod
+                    val muteShares = getActiveKeywords().isNotEmpty()
+                    if (!muteShares && requests.isEmpty()) return@hookBeforeMethod
+                    val kept = cards.filterNot { card ->
+                        if (card == null) return@filterNot false
+                        val holder = runCatching {
+                            card.javaClass.declaredFields.singleOrNull {
+                                it.type == holderType && !java.lang.reflect.Modifier.isStatic(it.modifiers)
+                            }?.apply { isAccessible = true }?.get(card)
+                        }.getOrNull()
+                        holder != null && (muteShares || requests.containsKey(holder))
+                    }
+                    if (kept.size == cards.size) return@hookBeforeMethod
+                    if (kept.isEmpty()) param.setResult(null) else param.args[0] = kept
                 }
                 Logger.log("UserFilter: 解析弹卡静音挂载 $candidate")
                 return@hookSafely
@@ -116,7 +171,11 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
         // ===== 被动收割: User proto 的全部唯一标识→内部编号入表 =====
         // name/name_show/portrait 全局唯一且可互查(与官方拉黑同源), 入名字表;
         // tieba_uid 入数字表。Profile 响应与帖子页 user_list 两个来源共用本逻辑
-        fun harvestUser(user: Any?) {
+        class PageMappings {
+            val ids = LinkedHashMap<String, String>()
+            val names = LinkedHashMap<String, String>()
+        }
+        fun PageMappings.harvestUser(user: Any?) {
             if (user == null) return
             val internalId = runCatching { XposedHelpers.getObjectField(user, "id") as? Long }
                 .getOrNull()?.takeIf { it != 0L }?.toString() ?: return
@@ -132,12 +191,10 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
                 ?.substringBefore('?')
             val tbUid = runCatching { XposedHelpers.getObjectField(user, "tieba_uid") as? String }
                 .getOrNull()?.trim().takeUnless { it.isNullOrEmpty() }
-            if (tbUid != null) Companion.putMapping(tbUid, internalId)
-            name?.let { Companion.putNameMapping(it, internalId) }
-            if (nameShow != null && nameShow != name) {
-                Companion.putNameMapping(nameShow, internalId)
-            }
-            portrait?.let { Companion.putNameMapping(it, internalId) }
+            if (tbUid != null) ids[tbUid.lowercase()] = internalId
+            name?.let { names[it.lowercase()] = internalId }
+            nameShow?.let { names[it.lowercase()] = internalId }
+            if (!portrait.isNullOrEmpty()) names[portrait.lowercase()] = internalId
         }
 
         // Profile 响应(宿主打开任意用户主页即触发)。宿主有两个 Profile 响应类走
@@ -146,7 +203,9 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
         fun harvestProfileUser(param: XC_MethodHook.MethodHookParam) {
             val user = runCatching { XposedHelpers.callMethod(param.thisObject, "GetUser") }
                 .getOrNull() ?: return
-            harvestUser(user)
+            val page = PageMappings()
+            page.harvestUser(user)
+            saveMappings(page.ids, page.names)
         }
         hookSafely("ProfileUserHttp") {
             hookAfterMethod(
@@ -167,17 +226,19 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
         // 统一 ID 用户的主要映射来源。单条收割失败只跳过该用户, 不影响其余收割
         // 与当轮过滤
         fun harvestPbPageUsers(builder: Any?) {
+            val page = PageMappings()
             runCatching {
-                harvestUser(XposedHelpers.getObjectField(builder, "user"))
+                page.harvestUser(XposedHelpers.getObjectField(builder, "user"))
             }.onFailure { Logger.log("UserFilter: 楼主收割失败 $it") }
             val users = runCatching {
                 @Suppress("UNCHECKED_CAST")
                 XposedHelpers.getObjectField(builder, "user_list") as? List<*>
-            }.getOrNull() ?: return
+            }.getOrNull().orEmpty()
             for (user in users) {
-                runCatching { harvestUser(user) }
+                runCatching { page.harvestUser(user) }
                     .onFailure { Logger.log("UserFilter: user_list 收割单条失败 $it") }
             }
+            saveMappings(page.ids, page.names)
         }
 
         // 吧内帖子(吧页/吧内翻页): 作者内部编号存于 FeedLayout.business_info 键
@@ -241,8 +302,8 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
         }
 
         // 首页推荐 feed: 与屏蔽首页求助/回复贴共用 FeedListPipeline 管线(单 hook
-        // 多阶段链); 作者编号不在卡片信息 Map(字段 c)而在合成卡载荷内层 feed_head
-        // 卡的 business_info 映射(键 user_id), 见 filterHomeFeed
+        // 多阶段链); 作者编号先查卡片自身 Map(字段 f), 取不到再下探合成卡载荷
+        // 内层 feed_head 卡的 Map(键 user_id/uid), 逐级回退见 homeAuthorId
         FeedListPipeline.register { list, _, _ -> filterHomeFeed(list) }
     }
 
@@ -257,78 +318,82 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
         private const val MAP_SECTION = ';'
         private const val MAP_PAIR = ':'
 
-        // 映射上限: 正常使用远达不到(等于名单数+宿主偶发 share 查询), 仅防无界增长
-        private const val MAX_MAP_ENTRIES = 5000
-
         // 调度器类名候选表(新名置首, 旧名保序供低版本回退): 类名逐版轮换
         // (de6@22.15.1.1 → ge6@22.15.5.0 → me6@23.0.1.0, 各版反编译逐一核对),
         // 同名异义靠形状校验排除
         private val SCHEDULER_CLASS_CANDIDATES = arrayOf(
+            // 23.1.1.0 lf6.e(List) 调用 h(list, 0)，类内仍有 PriorityQueue。
+            "com.baidu.tieba.lf6",
             "com.baidu.tieba.me6", "com.baidu.tieba.ge6", "com.baidu.tieba.de6"
         )
 
-        // 批量解析进行中的静音窗口: resolveIds 发起查询时置位, 超时/全部到账后
-        // 延迟一拍复位。窗口内宿主资料卡调度器 e(List) 入口被整单丢弃, 只影响
-        // 本模块批量解析引发的连环弹卡, 宿主其它入口的卡片不受影响
-        private val sMuteCardWindow = java.util.concurrent.atomic.AtomicBoolean(false)
+        private const val HOLDER_CLASS = "com.baidu.tbadk.BdToken.BdTokenController\$m"
+        private class Target(val batch: ResolveBatch, val id: String)
+        // holder 在三版均使用对象身份相等。响应后卡片仍可能排队，随 holder 回收标识。
+        private val requests = Collections.synchronizedMap(WeakHashMap<Any, Target>())
+        private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+        private var currentBatch: ResolveBatch? = null
+        private var onProgress: ((String, Int, Int, Boolean) -> Unit)? = null
+        private var refreshPending = false
+        private val refreshProgress = Runnable {
+            refreshPending = false
+            currentBatch?.let { showProgress("解析中 ${it.processed}/${it.total}", it) }
+        }
+        private val timeoutBatch = Runnable { currentBatch?.let { finish(it, true) } }
 
-        // 批量解析进度计数: dispatched=发起数, resolved=到账数(含此前未映射项
-        // 之外的顺带入表), 完成时 toast 汇总。响应钩子线程写, 主线程读
-        private val sProgressLock = Any()
-        private var sProgressDispatched = 0
-        private var sProgressResolved = 0
-
-        // 解析批次号(每轮 resolveIds 递增): 完成收口/超时兜底两组定时器捕获
-        // 自己的批次号, 触发时批次号已变即放弃——3s 内连续两轮保存时, 上一轮
-        // 的收口定时器不得把新一轮的静音窗口提前关掉(跨批次串扰, 2026-12-25
-        // 审查 P2)。计数/窗口归属一并由批次号仲裁
-        @Volatile
-        private var sBatchId = 0
-
-        // 解析响应到账计数(每条调一次, 含宿主自身查询顺带入表的响应): 达到
-        // 发起数即收口——延迟一拍复位静音窗口、toast 汇总、日志。不能立即复位:
-        // 宿主 onMessage(含弹卡调度)在 decode 之后的另一回调, 立即关窗会漏拦
-        // 尾巴上的卡片(22.15.5.0 用户机实测)
-        fun onOneResolved() {
-            val dispatched: Int
-            val resolved: Int
-            val batch: Int
-            synchronized(sProgressLock) {
-                if (sProgressDispatched == 0) return  // 非批量窗口(如宿主自身查询), 不计数
-                sProgressResolved++
-                dispatched = sProgressDispatched
-                resolved = sProgressResolved
-                if (resolved < dispatched) return
-                // 批次号必须在锁内捕获: 计数清零与锁外捕获之间若开了新批次,
-                // 会拿到新批次号把新窗口提前关掉(串扰复发)。捕获的是"刚完成
-                // 计数所属批次", 新批次接管后本定时器自然作废
-                batch = sBatchId
-                sProgressDispatched = 0
-                sProgressResolved = 0
+        private fun showProgress(text: String, batch: ResolveBatch? = null, finished: Boolean = false) {
+            val update = onProgress ?: return
+            if (finished) onProgress = null
+            runCatching { update(text, batch?.processed ?: 0, batch?.total ?: 0, finished) }.onFailure {
+                onProgress = null
+                Logger.log("更新解析进度失败 $it")
             }
-            Logger.log("过滤用户: 解析完成 $resolved/$dispatched")
-            // showTbToast 自带主线程切换与异常吞噬(解析线程直呼安全), 找不到
-            // toast 通道时静默放弃——进度提示是锦上添花。
-            // duration 是宿主毫秒档位语义(LENGTH_SHORT=2000, 见 TbToast 常量注释),
-            // 传 0 会让 toast 立即消失
-            gm.tieba.tabswitch.widget.TbToast.showTbToast(
-                "用户ID解析完成 $resolved/$dispatched", gm.tieba.tabswitch.widget.TbToast.LENGTH_SHORT
-            )
-            // 延迟一拍关窗: 展示回调晚于 decode 到达, 给尾巴上的 onMessage 留
-            // 3s 余量(本机实测全链 decode→弹卡调度 <1s); 与超时兜底共用
-            // closeMuteWindow 原子复位, 重复调用无害。带批次号: 3s 内已开新一轮
-            // 解析时本定时器作废, 不许关掉新一轮的窗口
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                closeMuteWindow(batch, "完成收口")
-            }, 3_000L)
         }
 
-        // 静音窗口复位(幂等): 仅窗口开着时才落日志, 防超时兜底与完成收口双触发;
-        // 批次号不符(期间又发起了新一轮解析)时直接放弃——窗口归属新批次
-        private fun closeMuteWindow(batch: Int, reason: String) {
-            if (batch != sBatchId) return
-            if (!sMuteCardWindow.compareAndSet(true, false)) return
-            Logger.log("过滤用户: 解析静音窗口$reason")
+        fun cancelResolution() {
+            currentBatch = null
+            refreshPending = false
+            mainHandler.removeCallbacksAndMessages(PROGRESS_TOKEN)
+            onProgress = null
+        }
+
+        private val PROGRESS_TOKEN = Any()
+
+        // 同一 ID 可同时由分享和名单请求。两处回调均按原始 holder 区分来源，
+        // 解码后不移除标记，分享监听在解码结束之后才读取它。
+        private fun requestTarget(response: Any?): Target? {
+            if (response == null || requests.isEmpty()) return null
+            return runCatching {
+                val original = XposedHelpers.callMethod(response, "getOrginalMessage") ?: return null
+                val request = XposedHelpers.callMethod(original, "getExtra") ?: return null
+                val holder = XposedHelpers.getObjectField(request, "mTiebaUidData") ?: return null
+                requests[holder]
+            }.getOrNull()
+        }
+
+        private fun record(target: Target, stored: Boolean) {
+            val batch = target.batch
+            if (batch !== currentBatch) return
+            if (batch.record(target.id, stored)) {
+                finish(batch, false)
+            } else if (!refreshPending) {
+                refreshPending = true
+                mainHandler.postDelayed(refreshProgress, PROGRESS_TOKEN, 120L)
+            }
+        }
+
+        private fun finish(batch: ResolveBatch, timeout: Boolean) {
+            if (batch !== currentBatch) return
+            currentBatch = null
+            mainHandler.removeCallbacksAndMessages(PROGRESS_TOKEN)
+            val status = when {
+                timeout -> "超时"
+                batch.saved == batch.total -> "完成"
+                else -> "部分失败"
+            }
+            val message = "解析$status ${batch.saved}/${batch.total}"
+            showProgress(message, batch, finished = true)
+            Logger.log("用户ID$message")
         }
 
         // 进程内缓存; Preferences 为唯一持久层, 读取惰性一次。
@@ -359,7 +424,7 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
         private val sLastWritten = HashMap<String, String>(2)
 
         // 映射键被外部改写(设置恢复: 跨设备迁移会带入备份里的映射)时进程内缓存必须
-        // 作废——putMappingInto 以内存表为准整体写回持久层, 不作废会让恢复后的首次
+        // 作废——saveMappings 以内存表为准整体写回持久层, 不作废会让恢复后的首次
         // 收割用恢复前的旧表覆写刚写入的 prefs, 备份里的映射数据静默永久丢失。
         // 失效窗口内查不到映射按"宁漏过不误删" fail-open。其他进程的 SP 变更本就
         // 不可见, 与"重启贴吧后生效"整体语义一致
@@ -401,112 +466,89 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
             }
         }
 
-        private fun putMappingInto(
-            map: ConcurrentHashMap<String, String>,
-            mapKey: String,
-            key: String,
-            internalId: String,
-            logTag: String
-        ) {
-            // 全程持单锁: 内存表改动与快照落盘原子——此前的锁外 putString 让
-            // "另一线程写盘触发的失效清空"插在本线程改动与快照之间, 快照变被
-            // 清空的表回写持久层(截断根因, 见 sMapLock 注释)。apply 异步落盘,
-            // 锁内只做串构建+内存提交, 持锁耗时可控
+        // 每个响应先在本地去重，在同一把锁下每张变化表只生成一次快照。
+        // 返回数字映射是否全部入表，供主动查询的进度结算。
+        private fun saveMappings(ids: Map<String, String>, names: Map<String, String>): Boolean {
+            if (ids.isEmpty() && names.isEmpty()) return true
             synchronized(sMapLock) {
                 loadMapIfNeeded()
-                val normalized = key.lowercase()
-                if (map[normalized] == internalId) return
-                // 上限兜底防无界增长: 宿主 share 流程的同 cmd 查询也会顺带入表
-                if (map.size >= MAX_MAP_ENTRIES && !map.containsKey(normalized)) return
-                map[normalized] = internalId
-                val snapshot = map.entries.joinToString("$MAP_SECTION") {
-                    "${it.key}$MAP_PAIR${it.value}"
+                val protected by lazy(LazyThreadSafetyMode.NONE) {
+                    splitIds(Preferences.getString("user_filter").orEmpty()).mapTo(HashSet()) { it.lowercase() }
                 }
-                sLastWritten[mapKey] = snapshot
-                Preferences.putString(mapKey, snapshot)
+                fun save(map: ConcurrentHashMap<String, String>, key: String, updates: Map<String, String>) {
+                    if (!mergeUserMappings(map, updates) { protected }) return
+                    val snapshot = map.entries.joinToString("$MAP_SECTION") {
+                        "${it.key}$MAP_PAIR${it.value}"
+                    }
+                    sLastWritten[key] = snapshot
+                    Preferences.putString(key, snapshot)
+                }
+                save(sIdMap, MAP_KEY, ids)
+                save(sNameMap, NAME_MAP_KEY, names)
+                return ids.all { (id, value) -> sIdMap[id] == value }
             }
-            // 能走到这里即发生过写入(上方两处 return 已拦截未写场景)
-            Logger.log("过滤用户: $logTag $key -> $internalId")
         }
 
-        fun putMapping(tiebaUid: String, internalId: String) {
-            putMappingInto(sIdMap, MAP_KEY, tiebaUid, internalId, "ID 解析成功")
-        }
-
-        // 名字表写入(用户名/昵称/portrait -> 内部编号): 三者全局唯一且可互查,
-        // 由 Profile 响应/帖子页 user+user_list 被动收割建立, 模块零网络请求
-        fun putNameMapping(name: String, internalId: String) {
-            putMappingInto(sNameMap, NAME_MAP_KEY, name, internalId, "标识映射")
-        }
-
-        // 名单保存触发: 对未映射条目借宿主消息通道发起查询, 返回实际发起的
-        // 数字腿数量(0=无数字腿或全部已映射; portrait 腿发起了但不计入——
-        // 它的响应不产生 309702 计数, 混入会让完成收口永不触发)。两类通道:
-        // - 统一 ID(纯数字) → GetUserByTiebaUid(cmd 309702)
-        // - portrait(tb.1.开头) → Profile(cmd 303012) 的 friend_uid_portrait 查询,
-        //   响应经既有 ProfileUserHttp/Socket 收割钩子入表(名字/昵称/portrait/
-        //   tieba_uid→编号), 无分享卡产生(tz5.f() 调用方仅 309702 链, 反编译
-        //   全量核实), 数量独立落日志
-        // - 用户名/昵称无主动查询通道, 不发起(靠被动收割)
-        // Titan 可拦截的宿主类按反射构造/调用, 不参与模块编译链接
-        fun resolveIds(raw: String): Int {
-            loadMapIfNeeded()
-            // dispatched 只计数字腿: 309702 响应每条经 onOneResolved 计数,
-            // 两侧口径必须一致——portrait 腿(303012)响应走 Profile 收割钩子
-            // 入表但不计数, 混入 dispatched 会让 resolved 永远追不上,
-            // 完成收口/进度 toast 永不触发, 静音窗口挂满 90s 超时兜底
-            // (2026-12-25 混合批次审查发现)。portrait 数量独立落日志
-            var dispatched = 0
-            var portraitCount = 0
-            for (entry in splitIds(raw)) {
-                val normalized = entry.lowercase()
-                if (normalized.all { it.isDigit() }) {
-                    if (sIdMap.containsKey(normalized)) continue
-                    dispatched += resolveTiebaUid(normalized)
-                } else if (normalized.startsWith("tb.1.") && !sNameMap.containsKey(normalized)) {
-                    resolveByPortrait(entry.trim())
-                    portraitCount++
+        // 数字 ID 用 309702 的响应计进度。头像 ID 用独立的 Profile 通道，用户名靠浏览补表。
+        fun resolveIds(raw: String, progress: ((String, Int, Int, Boolean) -> Unit)?) {
+            cancelResolution()
+            onProgress = progress
+            runCatching {
+                loadMapIfNeeded()
+                val entries = splitIds(raw).distinctBy { it.lowercase() }
+                val ids = entries.filterTo(LinkedHashSet()) { entry ->
+                    entry.all { it.isDigit() } && !sIdMap.containsKey(entry)
                 }
-                // 非数字非 portrait(用户名/昵称): 无主动查询通道, 跳过
+                val portraits = entries.filter { it.startsWith("tb.1.", ignoreCase = true) && !sNameMap.containsKey(it.lowercase()) }
+                val batch = ResolveBatch(ids)
+                if (ids.isNotEmpty()) {
+                    currentBatch = batch
+                    refreshProgress.run()
+                } else if (portraits.isEmpty()) {
+                    showProgress("名单已保存，无需发起查询", finished = true)
+                    return
+                } else {
+                    showProgress("头像ID查询中")
+                }
+                dispatch(batch, ids.iterator(), portraits.iterator())
+            }.onFailure {
+                showProgress("解析失败", finished = true)
+                cancelResolution()
+                Logger.log("用户ID解析失败 ${it.javaClass.simpleName}")
             }
-            if (dispatched > 0) {
-                Logger.log("过滤用户: 已发起 $dispatched 个标识解析")
-                if (portraitCount > 0) {
-                    Logger.log("过滤用户: $portraitCount 个头像ID走收割通道, 后台静默入表")
-                }
-                // 开启静音窗口+进度计数。超时兜底防个别响应丢失把窗口卡死:
-                // 90s 后无条件复位(正常 452 条 ~20s 内完成)。
-                // 批次号在计数置位前递增: 上轮的两个定时器(完成 3s/超时 90s)
-                // 立即失效, 计数与窗口原子归属新批次
-                synchronized(sProgressLock) {
-                    sBatchId++
-                    sProgressDispatched = dispatched
-                    sProgressResolved = 0
-                }
-                val batch = sBatchId
-                sMuteCardWindow.set(true)
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    if (sMuteCardWindow.get()) {
-                        closeMuteWindow(batch, "超时收口")
-                        synchronized(sProgressLock) {
-                            if (sProgressDispatched > 0 && batch == sBatchId) {
-                                Logger.log("过滤用户: 解析窗口超时收口 ${sProgressResolved}/${sProgressDispatched}")
-                                sProgressDispatched = 0
-                                sProgressResolved = 0
+        }
+
+        // 大名单分段派发，让主线程有机会绘制进度、处理取消和已到达的响应。
+        private fun dispatch(batch: ResolveBatch, ids: Iterator<String>, portraits: Iterator<String>) {
+            var sent = 0
+            val step = object : Runnable {
+                override fun run() {
+                    for (index in 1..6) {
+                        when {
+                            portraits.hasNext() -> resolveByPortrait(portraits.next())
+                            ids.hasNext() -> {
+                                val target = Target(batch, ids.next())
+                                if (resolveTiebaUid(target)) sent++ else record(target, false)
                             }
+                            else -> break
                         }
                     }
-                }, 90_000L)
-            } else if (portraitCount > 0) {
-                // 纯 portrait 批次: 无 309702 查询即无分享卡可静音, 不开窗口
-                // 不计进度(没有 onOneResolved 来源, 开窗只会白挂 90s 吞真分享卡)
-                Logger.log("过滤用户: $portraitCount 个头像ID走收割通道, 后台静默入表(无主动查询窗口)")
+                    if (ids.hasNext() || portraits.hasNext()) {
+                        mainHandler.postDelayed(this, PROGRESS_TOKEN, 16L)
+                    } else if (batch.total == 0) {
+                        showProgress("名单已保存，头像ID查询已发起", finished = true)
+                    } else if (batch === currentBatch) {
+                        Logger.log("过滤用户: 已发起 $sent 个标识解析")
+                        mainHandler.postDelayed(timeoutBatch, PROGRESS_TOKEN, 90_000L)
+                    }
+                }
             }
-            return dispatched
+            mainHandler.postDelayed(step, PROGRESS_TOKEN, 16L)
         }
 
-        private fun resolveTiebaUid(tbUid: String): Int = runCatching {
-            val holder = findClass("com.baidu.tbadk.BdToken.BdTokenController\$m")
+        private fun resolveTiebaUid(target: Target): Boolean = runCatching {
+            val tbUid = target.id
+            val holder = findClass(HOLDER_CLASS)
                 .getDeclaredConstructor().newInstance()
             XposedHelpers.setObjectField(holder, "b", tbUid)
             val req = findClass("com.baidu.tbadk.BdToken.TiebaUidCheckReqMsg")
@@ -514,11 +556,11 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
             XposedHelpers.callMethod(req, "setTiebaUid", holder)
             val manager = XposedHelpers.callStaticMethod(
                 findClass("com.baidu.adp.framework.MessageManager"), "getInstance")
+            requests[holder] = target
             XposedHelpers.callMethod(manager, "sendMessage", req)
-            1
         }.onFailure {
-            logBoth("UserFilter: ID 解析请求发起失败 $tbUid -- $it")
-        }.getOrDefault(0)
+            logBoth("UserFilter: ID 解析请求发起失败 -- $it")
+        }.isSuccess
 
         // portrait 查询: ProfileRequestMessage(cmd 303012) 置 friend_uid_portrait,
         // uid 置 0(查别人非自己)。响应走 ProfileHttpResponseMessage(22.14 主通道),
@@ -566,24 +608,6 @@ class UserFilter : XposedContext(), IHooker, KeywordFilter {
             return result
         }
 
-        // 名单条目状态(确认框解析结果窗口展示用): entry 原始条目, kind 标识
-        // 类型, mappedId 换算出的内部编号(未映射为 null)
-        class EntryStatus(val entry: String, val kind: String, val mappedId: String?)
-
-        // 逐条解析名单当前映射状态: 数字项查数字表(统一 ID), 其余查名字表
-        // (用户名/昵称/portrait); 未映射项是否还能主动解析见 resolvable
-        fun listEntryStatuses(raw: String): List<EntryStatus> {
-            loadMapIfNeeded()
-            return splitIds(raw).map { rawEntry ->
-                val entry = rawEntry.lowercase()
-                if (entry.all { it.isDigit() }) {
-                    EntryStatus(rawEntry, "统一ID", sIdMap[entry])
-                } else {
-                    val kind = if (entry.startsWith("tb.1.")) "头像ID" else "用户名"
-                    EntryStatus(rawEntry, kind, sNameMap[entry])
-                }
-            }
-        }
     }
 
     // 名单换算为内部 id 集合; 开关关闭或无有效映射时返回 null=不过滤

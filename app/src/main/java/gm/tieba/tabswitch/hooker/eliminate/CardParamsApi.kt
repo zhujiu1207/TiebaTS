@@ -10,7 +10,7 @@ import java.lang.reflect.Method
  * holder 优先由 c() 的返回类型直接推导（与混淆名完全解耦），候选名仅兜底。
  * 不能只按"存在同名方法"绑定：22.12.1.0 中 zh9.a() 返回 String，误绑会让
  * businessInfo 槽位永久读空（heatTopic 判定随之退化）。
- * 22.13.1.1 轮换: us9→lt9(卡片数据基类, c() 返回 qi9), zh9→qi9, mr9→ds9;
+ * 22.13.1.1 轮换: us9→lt9(卡片数据基类, c() 返回 qi9), zh9→qi9;
  * 22.14.1.0 轮换: lt9→wt9(c() 返回 zi9, 方法布局完全同构), 持有者兜底
  * qi9→zi9; 22.15.1.1 轮换: wt9→vu9(c() 返回 yj9, 方法布局完全同构),
  * 持有者 zi9→yj9(无参 Map a() 同构); 22.15.5.0 轮换: vu9→s4a
@@ -30,11 +30,15 @@ import java.lang.reflect.Method
 object CardParamsApi : XposedContext() {
 
     private val PARAM_CANDIDATES = arrayOf(
+        // 23.1.1.0 v8a 实现 o9a，f() 返回 Map，c() 返回 sx9。
+        "com.baidu.tieba.v8a",
         "com.baidu.tieba.m6a", "com.baidu.tieba.s4a", "com.baidu.tieba.vu9",
         "com.baidu.tieba.wt9", "com.baidu.tieba.lt9", "com.baidu.tieba.us9",
         "com.baidu.tieba.mr9"
     )
     private val HOLDER_CANDIDATES = arrayOf(
+        // 23.1.1.0 sx9.a() 返回 Map，以 c() 的声明类型优先。
+        "com.baidu.tieba.sx9",
         "com.baidu.tieba.kv9", "com.baidu.tieba.qt9", "com.baidu.tieba.yj9",
         "com.baidu.tieba.qi9",
         "com.baidu.tieba.zh9",
@@ -122,35 +126,13 @@ object CardParamsApi : XposedContext() {
     // FeedListPipeline 单 hook 后, 同一批卡仍被 HotPostFilter(cardTypes/cardSchema/
     // 双槽收集, 一次判定最多 4 次 invoke)与 FollowFilter(cardForumName)等多个阶段
     // 重复取槽位; 两个 Map 对同一卡在一代管线内恒定(各阶段均只读), 以代为单位缓存。
-    // 代数源取 Fs9Api 的管线代数: 两个 Api 的 memo 随同一轮 applyStages 一起失效;
-    // 条目对象随页释放, memo 至多钉住单线程上一代的卡, 有界性论证与 Fs9Api 相同
-    private class ParamMemo {
-        var generation = -1L
-        val fMaps = java.util.IdentityHashMap<Any, Map<*, *>?>()
-        val holderMaps = java.util.IdentityHashMap<Any, Map<*, *>?>()
-
-        fun maybeReset(current: Long) {
-            if (generation != current) {
-                generation = current
-                fMaps.clear()
-                holderMaps.clear()
-            }
-        }
-    }
-
-    private val sParamMemo = object : ThreadLocal<ParamMemo>() {
-        override fun initialValue(): ParamMemo = ParamMemo()
-    }
-
-    private fun paramMemo(): ParamMemo =
-        sParamMemo.get()!!.also { it.maybeReset(Fs9Api.currentPassGeneration()) }
-
+    // 与卡片键、载荷共用当前批次，离开管线后立即释放。
     fun fMap(item: Any): Map<*, *>? {
         val method = fMethod ?: return null
-        val memo = paramMemo()
-        if (memo.fMaps.containsKey(item)) return memo.fMaps[item]
+        val maps = Fs9Api.currentPass()?.fMaps
+        if (maps != null && maps.containsKey(item)) return maps[item]
         val map = runCatching { method.invoke(item) as? Map<*, *> }.getOrNull()
-        memo.fMaps[item] = map
+        maps?.put(item, map)
         return map
     }
 
@@ -158,13 +140,13 @@ object CardParamsApi : XposedContext() {
     fun cHolderMap(item: Any): Map<*, *>? {
         val c = cMethod ?: return null
         val a = holderAMethod ?: return null
-        val memo = paramMemo()
-        if (memo.holderMaps.containsKey(item)) return memo.holderMaps[item]
+        val maps = Fs9Api.currentPass()?.holderMaps
+        if (maps != null && maps.containsKey(item)) return maps[item]
         val map = runCatching {
             val holder = c.invoke(item) ?: return@runCatching null
             a.invoke(holder) as? Map<*, *>
         }.getOrNull()
-        memo.holderMaps[item] = map
+        maps?.put(item, map)
         return map
     }
 }

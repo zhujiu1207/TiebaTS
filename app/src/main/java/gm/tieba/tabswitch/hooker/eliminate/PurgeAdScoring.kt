@@ -2,7 +2,11 @@ package gm.tieba.tabswitch.hooker.eliminate
 
 import gm.tieba.tabswitch.XposedContext.Companion.findClass
 import gm.tieba.tabswitch.XposedContext.Companion.hookBeforeMethod
+import gm.tieba.tabswitch.XposedContext.Companion.safeZeroValueFor
+import gm.tieba.tabswitch.hookSafely
 import gm.tieba.tabswitch.util.Logger
+import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicBoolean
 
 // 满意度打分卡屏蔽(NPS 调研的列表内嵌形态)。从 Purge 的全局 NPS 悬浮卡 hook
 // 分裂出来: GlobalNpsCardManager.K 只掐"悬浮挂载态"(底部悬浮的 AgileCard 卡),
@@ -14,20 +18,10 @@ import gm.tieba.tabswitch.util.Logger
 //      CardBawuScoreView, LayoutFactory 分发键 bawu_feedback_card 经 gm9 表
 //      → ao9 解析; 22.11~22.14 同键异类), 走 FeedListPipeline 按键过滤,
 //      合成卡(common_card/stagger_card)载荷内嵌时整帖移除(同 feed_banner 口径);
-//   2. 帖子内评论区模板卡: comment_scoring 与 PbNpsCardParser 生成的
-//      pb_nps_card_<card_id> 是两条独立路径, 均经 CommentTemplateAdapter.submitList
-//      灌入楼层列表。CommentTemplateAdapter 是 FeedTemplateAdapter 的兄弟类
-//      (均 extends TemplateAdapter 但互不为子类, Fs9Api.isOuterFeedAdapter
-//      判不出它), FeedListPipeline 的 L/P/R 入口收不到该列表——独立挂
-//      submitList(List, Runnable) 唯一 void(List,Runnable) 实例方法;
-//   3. 评论区打分卡视图兜底: PbCommentScoringView.k(xcd) 是 22.12+ 评论区打分卡
-//      的视图绑定入口(uu9 工厂 b() 转调), 按形状定位"唯一单参 void 实例方法 k"。
-//      类 22.11 不存在, findClass 失败静默跳过。
-//      注意不 hook 共享视图 ScoringComponentView.setData: 该视图全宿主三消费者
-//      (PB 列表 und / 评论区 PbCommentScoringView / 图片查看器评分条 StarBottomView,
-//      ImageViewerStarBottomController.b 在 scoringData 非空时展示"给图片评分"输入条),
-//      全局 GONE 会误伤图片查看器评分条, 故视图级兜底只落评论区专用的
-//      PbCommentScoringView; 动态 pb_nps_card_<id> 键由列表过滤直接识别。
+//   2. 帖子内评论区: 在 PbNpsCardParser 生成楼层区块前拦截问卷，
+//      CommentTemplateAdapter 全量和增量入口再按 nps_card 和 comment_scoring 过滤。
+//   3. 仅用评论区专用的 PbCommentScoringView 兜底。ScoringComponentView
+//      也供图片查看器的 StarBottomView 使用，全局隐藏会误伤图片评分条。
 //
 // 各通道逐点隔离, 单通道失效只降级该通道; 键/类名均为宿主未混淆字面量,
 // 漂移风险仅在宿主结构性重写打分卡时出现(届时需重新反编译核对)。
@@ -39,11 +33,11 @@ internal object PurgeAdScoring {
         FeedListPipeline.register { list, _, _ -> filterScoringFeedList(list) }
     }
 
-    // 合成卡载荷内的内层卡是否含打分卡(骨架见 Fs9Api.filterByCardKeys,
-    // 键扫描收编为 Fs9Api.payloadHasKey 共享实现)
+    private fun isScoringKey(key: String): Boolean =
+        key in PurgeAdKeys.SCORING_TEMPLATE_KEYS || PurgeAdKeys.isDynamicNpsCardKey(key)
+
     private fun payloadHasScoringCard(payload: Any): Boolean =
-        Fs9Api.payloadHasKey(payload, PurgeAdKeys.SCORING_TEMPLATE_KEYS) ||
-            Fs9Api.payloadHasCardKey(payload, PurgeAdKeys::isDynamicNpsCardKey)
+        Fs9Api.payloadHasCardKey(payload, ::isScoringKey)
 
     // 列表入口处过滤打分模板卡; 独立卡移除条目, 合成卡内嵌移除整帖。
     // 骨架共享于 Fs9Api.filterByCardKeys(原手写主循环已收编); 合成卡键取
@@ -56,46 +50,50 @@ internal object PurgeAdScoring {
             dropKeyPredicate = PurgeAdKeys::isDynamicNpsCardKey,
         )
 
-    // ---------- 通道2: 帖子内评论区模板卡(CommentTemplateAdapter) ----------
+    // ---------- 通道2: 评论区楼层问卷和评论列表模板 ----------
 
-    internal fun blockCommentScoringCard() {
-        try {
-            val adapterClass = findClass("com.baidu.tieba.pb.pagebrowser.comment.ui.CommentTemplateAdapter")
-            val listType = java.util.List::class.java
-            val runnableType = java.lang.Runnable::class.java
-            // submitList(List, Runnable) 是该类唯一的 (List, Runnable) void 实例方法
-            // (22.11/22.15 形状一致; 泛型擦除后参数为 List/Runnable)。非唯一时跳过
-            // 防误伤(该类方法面小, 误伤概率低但存在, 保守处理)
-            val candidates = adapterClass.declaredMethods.filter { md ->
-                !java.lang.reflect.Modifier.isStatic(md.modifiers) &&
-                    md.returnType == Void.TYPE &&
-                    md.parameterTypes.size == 2 &&
-                    md.parameterTypes[0] == listType &&
-                    md.parameterTypes[1] == runnableType
-            }
-            if (candidates.size != 1) {
-                logMiss("CommentTemplateAdapter submitList 候选 ${candidates.size} 个(预期 1), 跳过")
-                return
-            }
-            hookBeforeMethod(candidates[0]) { param ->
-                param.args[0] = filterScoringFeedList(param.args[0] as? List<*>)
-            }
-        } catch (ignored: Throwable) {
+    internal fun blockPbNpsCard() {
+        hookSafely("PurgeAdScoring", "PbNpsCardParser") {
+            hookPbNpsParser(findClass(PurgeAdKeys.PB_NPS_CARD_PARSER), findClass(PurgeAdKeys.POST_PROTO))
         }
+    }
+
+    internal fun hookPbNpsParser(parser: Class<*>, post: Class<*>) {
+        // 三版唯一静态 (Post, Map) → 区块方法。调用方已判定该 Post 是问卷，
+        // 返回 null 会跳过该区块。若改写前面的布尔判定，问卷会落入普通楼层解析。
+        val params = arrayOf(post, Map::class.java)
+        val buildBlock = parser.declaredMethods.single { method ->
+            Modifier.isStatic(method.modifiers) && !method.returnType.isPrimitive &&
+                method.parameterTypes.contentEquals(params)
+        }
+        val logged = AtomicBoolean()
+        hookBeforeMethod(buildBlock) { param ->
+            // 直接写 result 字段为 null 不会设置桥接层的提前返回标志。
+            param.setResult(safeZeroValueFor(buildBlock.returnType))
+            if (Logger.isEnabled() && logged.compareAndSet(false, true)) {
+                Logger.log("PurgeAdScoring: 已拦截评论区 NPS 问卷区块")
+            }
+        }
+    }
+
+    private fun isCommentScoringKey(key: String): Boolean =
+        key == PurgeAdKeys.PB_NPS_CARD_KEY || isScoringKey(key)
+
+    internal fun isCommentScoringCard(item: Any, key: String): Boolean {
+        if (isCommentScoringKey(key)) return true
+        if (key !in Fs9Api.COMPOSITE_CARD_KEYS) return false
+        val payload = Fs9Api.cardPayload(item) ?: return false
+        return Fs9Api.payloadHasCardKey(payload, ::isCommentScoringKey)
     }
 
     // ---------- 通道3: 评论区打分卡视图兜底(PbCommentScoringView) ----------
 
     internal fun blockPbScoringComponent() {
-        // PbCommentScoringView.k(xcd) 是 22.12+ 评论区打分卡的视图绑定入口
-        // (uu9 工厂 b() 转调), 单参 xcd 类型随版本混淆轮换, 按形状定位
-        // "唯一名为 k 的单参 void 实例方法"。该视图全宿主仅评论区打分卡使用
-        // (ScoringComponentView 另有图片查看器评分条消费者, 不在本兜底范围,
-        // 见文件头注释), 22.11 无此类, findClass 失败静默跳过
+        // 三版模板的 b() 均调用 view.k(data)，参数类型随版本轮换，按单参 void 定位。
         try {
             val viewClass = findClass(PurgeAdKeys.PB_COMMENT_SCORING_VIEW)
             val candidates = viewClass.declaredMethods.filter { md ->
-                !java.lang.reflect.Modifier.isStatic(md.modifiers) &&
+                !Modifier.isStatic(md.modifiers) &&
                     md.returnType == Void.TYPE &&
                     md.parameterTypes.size == 1 &&
                     md.name == "k"
@@ -103,7 +101,7 @@ internal object PurgeAdScoring {
             if (candidates.size == 1) {
                 hookBeforeMethod(candidates[0]) { param ->
                     val view = param.thisObject as? android.view.View ?: return@hookBeforeMethod
-                    param.result = null
+                    param.setResult(null)
                     view.visibility = android.view.View.GONE
                 }
             }
@@ -111,11 +109,5 @@ internal object PurgeAdScoring {
         }
         // 22.15 实证通道2对评论区打分卡生效后, k() 不会被走到(列表灌入前条目已被
         // 移除); 本通道保留作防漂移兜底: 列表入口若因宿主重构失效, 卡片仍无法渲染
-    }
-
-    // 漂移留痕: 通道2候选不唯一属意外形态(类方法面稳定), 用户反馈无从排查时
-    // 需要这一行定位; 走模块日志守日志开关约定
-    private fun logMiss(msg: String) {
-        Logger.log("[打分卡诊断] $msg")
     }
 }

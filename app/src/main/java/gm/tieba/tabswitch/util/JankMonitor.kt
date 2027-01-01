@@ -8,14 +8,14 @@ import android.os.SystemClock
 
 /**
  * 主线程卡顿看门狗: 每秒向主线程投递自检任务, 任务实际执行晚于计划超过阈值即
- * 判定期间发生了卡顿, 由看门狗线程立刻采样主线程堆栈写入模块日志(节流防刷屏)。
- * 用户感觉卡顿时无需任何操作, 日志中已有卡顿瞬间的现场堆栈。
+ * 判定期间发生了卡顿。采样线程收到信号后抓取主线程堆栈并限流写入日志。
+ * 探针必须等主线程恢复运行才能报告延迟，堆栈反映的是恢复后的采样时刻。
  *
- * 采样必须在观察者线程: probe 本身跑在主线程上, 它执行时卡顿已经结束,
- * 采到的栈顶永远是 probe 自己; 检测到超时后立刻从后台线程抓主线程堆栈,
- * 才能留下卡顿期间(常是仍在执行的卡顿任务)的现场。
+ * 将抓栈和日志构造移到单独线程，避免在主线程回调内增加额外负担。
+ * 信号通过非阻塞 offer 交给采样线程，忙时直接跳过。
+ * 日志关闭后停止投递探针，重新开启时从新基线开始计时。
  *
- * 开销: 每秒一次 postDelayed + 一次时间差计算, 可忽略; 日志开关关闭时只算不写。
+ * 运行时每秒投递一次主线程任务。
  * 计时用 uptimeMillis: 不含深度休眠, 锁屏灭屏不会误报。
  */
 object JankMonitor {
@@ -34,8 +34,8 @@ object JankMonitor {
 
     private val sHandler = Handler(Looper.getMainLooper())
 
-    @Volatile
-    private var sStarted = false
+    private var probe: Runnable? = null
+    private var samplerStarted = false
 
     @Volatile
     private var sLastLogAt = 0L
@@ -43,11 +43,37 @@ object JankMonitor {
     // 卡顿检测与采样解耦的看门狗线程: 常驻阻塞, 仅在判定卡顿时被唤醒采样
     private val sSampler = java.util.concurrent.SynchronousQueue<Long>()
 
-    fun start() {
-        if (sStarted) return
-        sStarted = true
+    @Synchronized
+    fun setEnabled(enabled: Boolean) {
+        if (!enabled) {
+            probe?.let { sHandler.removeCallbacks(it) }
+            probe = null
+            return
+        }
+        if (probe != null) return
+        if (!samplerStarted) startSampler()
+        val next = object : Runnable {
+            private var lastRunAt = 0L
+            override fun run() {
+                synchronized(this@JankMonitor) {
+                    if (probe !== this) return
+                    val now = SystemClock.uptimeMillis()
+                    if (lastRunAt != 0L) {
+                        val overrun = now - lastRunAt - CHECK_INTERVAL_MS
+                        if (overrun > BLOCK_THRESHOLD_MS) sSampler.offer(overrun)
+                    }
+                    lastRunAt = now
+                    sHandler.postDelayed(this, CHECK_INTERVAL_MS)
+                }
+            }
+        }
+        probe = next
+        sHandler.postDelayed(next, CHECK_INTERVAL_MS)
+    }
+
+    private fun startSampler() {
         // 采样线程: 阻塞等待"卡顿发生"信号, 收到后立刻抓主线程堆栈。
-        // 主线程卡顿期间观察者线程不受影响, 采到的是卡顿现场而非结束后状态
+        // 关闭探针后线程阻塞在 take，重新开启时复用。
         Thread({
             while (true) {
                 try {
@@ -61,27 +87,7 @@ object JankMonitor {
             isDaemon = true
             start()
         }
-        val probe = object : Runnable {
-            private var lastRunAt = 0L
-            override fun run() {
-                try {
-                    val now = SystemClock.uptimeMillis()
-                    if (lastRunAt != 0L) {
-                        // 计划间隔之外的超出部分 = 主线程被其它工作占用的时间
-                        val overrun = now - lastRunAt - CHECK_INTERVAL_MS
-                        if (overrun > BLOCK_THRESHOLD_MS) {
-                            // offer 不阻塞: 采样丢失只损失一次记录, 不能反过来拖住主线程
-                            sSampler.offer(overrun)
-                        }
-                    }
-                    lastRunAt = now
-                } catch (ignored: Throwable) {
-                }
-                // 无论是否卡顿都继续投递: 下一个周期重新自检
-                sHandler.postDelayed(this, CHECK_INTERVAL_MS)
-            }
-        }
-        sHandler.postDelayed(probe, CHECK_INTERVAL_MS)
+        samplerStarted = true
     }
 
     // 进程是否处于用户可见状态: 冻结恢复假阳性只会发生在后台/缓存进程,
@@ -98,7 +104,7 @@ object JankMonitor {
         true
     }
 
-    // 运行在采样线程: 主线程此刻多半仍卡着, 抓到的即卡顿现场
+    // 采样时刻可能晚于实际阻塞，日志记录探针测得的调度延迟。
     private fun logJank(blockMs: Long) {
         // 日志开关关闭时不记录(与运行日志开关语义一致): 判定提前到最前,
         // 冻结路径的 isProcessForeground() 是 binder IPC, 关闭日志时不应白付

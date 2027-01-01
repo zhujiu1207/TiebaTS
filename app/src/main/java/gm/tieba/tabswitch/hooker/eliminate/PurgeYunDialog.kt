@@ -6,6 +6,7 @@ import gm.tieba.tabswitch.bridge.XposedBridge
 import gm.tieba.tabswitch.bridge.XposedHelpers
 import gm.tieba.tabswitch.XposedContext
 import gm.tieba.tabswitch.hooker.IHooker
+import gm.tieba.tabswitch.hookSafely
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.Logger
 import java.lang.reflect.Modifier
@@ -119,7 +120,26 @@ class PurgeYunDialog : XposedContext(), IHooker {
     // DataManager 直达展示层的调用。不碰 canShowDialog/onHidden 等状态方法。
     private fun blockShowEntry() {
         try {
-            val managerClass = findClass(YUN_DIALOG_MANAGER)
+            // 23.1.1.0 sf6.D 转发到 F，E 处理指定弹窗；B/C 是消失与清理事件。
+            val legacy = XposedHelpers.findClassIfExists(YUN_DIALOG_MANAGER, sClassLoader)
+            val managerClass = legacy ?: findClass("com.baidu.tieba.sf6")
+            if (legacy == null) {
+                val entries = managerClass.declaredMethods.filter { method ->
+                    val types = method.parameterTypes
+                    Modifier.isStatic(method.modifiers) && method.returnType == Void.TYPE && when (method.name) {
+                        "E" -> types.contentEquals(arrayOf(
+                            android.content.Context::class.java, String::class.java, org.json.JSONObject::class.java
+                        ))
+                        "F" -> types.singleOrNull()?.name == "com.baidu.tieba.of6"
+                        else -> false
+                    }
+                }
+                for (entry in entries) {
+                    hookSafely("PurgeYunDialog", entry.name) { hookReplaceMethod(entry) { null } }
+                }
+                if (entries.size != 2) logBoth("PurgeYunDialog: sf6 展示入口命中 ${entries.size}/2")
+                return
+            }
             for (name in listOf("onShow", "onPreload")) {
                 val methods = XposedBridge.hookAllMethods(managerClass, name, XC_NO_OP_REPLACE)
                 if (methods.size == 0) {

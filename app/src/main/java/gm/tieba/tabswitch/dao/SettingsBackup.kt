@@ -59,14 +59,12 @@ object SettingsBackup {
         "auto_open_sign", "red_tip", "origin_src_only_wifi", "origin_src", "collect_snapshot",
         "select_clipboard", "sub_pb_latest_sort", "comment_toolbar", "history_cache", "frs_tab",
         "msg_center_tab", "save_images", "emo_image_viewer", "remove_update", "forbid_gesture", "freeze_hot_update",
-        "auto_refresh", "notification_detect", "retail_store", "purge_video", "purge_help_post",
-        "purge_reply_post", "purge_vote_post", "purge_lottery_post", "purge_live_post", "purge_bounty_post",
-        "purge_goods_post", "purge_score_post", "purge_game_promo_post", "purge_hot_post",
+        "auto_refresh", "notification_detect", "retail_store", "purge_hot_post",
         "purge_recommend_forum", "msg_center_purge", "purge_share_chatroom", "purge_similar_thread",
         "custom_font_size",
         "get_user_id", "thread_snapshot", "home_top_bar", "hide_live", "hide_material", "hide_follow",
         "hide_delta", "hide_s16"
-    )
+    ) + PostFilterSetting.entries.flatMap { listOf(it.key, it.forumKey) }
 
     /** 解析结果: 设置条目 + 备份元信息(恢复确认弹窗展示用)。 */
     class BackupData(

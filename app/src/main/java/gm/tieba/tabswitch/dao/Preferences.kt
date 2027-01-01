@@ -15,6 +15,8 @@ object Preferences {
 
     fun getAll(): Map<String, *> = sTsPreferences.all
 
+    fun contains(key: String): Boolean = sTsPreferences.contains(key)
+
     // 监听 TS_preferences 变化(如 Logger 的开关缓存失效); 注册失败静默,
     // 监听方自行决定降级行为
     fun registerOnSharedPreferenceChangeListener(

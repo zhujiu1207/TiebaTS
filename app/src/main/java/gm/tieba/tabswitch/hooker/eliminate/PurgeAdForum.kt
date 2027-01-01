@@ -90,6 +90,70 @@ internal object PurgeAdForum {
         }
     }
 
+    // ---------- 吧页面「更多版块」区块(2026-12-26 新增) ----------
+
+    // 吧页中部"更多版块"聚合区(小应用卡/模块卡/友情吧)。上机取证(2026-12-26,
+    // 23.0.1.0 探针两轮): 该区块的数据不走 frs 主接口(FrsPageResIdl)——吧页
+    // WebView(hybrid-main-frs/mainPage, TbSingleton.getFRSWebViewUrl) 加载后由
+    // native 预取层把两份独立接口的响应 JSON 经 JS 桥事件推给 H5:
+    //   xra → "frsPage.dataResultFast"(请求 c/f/frs/asyncData, ForumPreRequestHelper.h)
+    //   yra → "frsPage.dataResultSlow"(请求 c/f/frs/frsBottom, requestSlowImpl)
+    // H5(w(t) 处理器)把 result 合入页面状态: card_activity.small_card=小应用卡
+    // (SmartApp 形态: 吧友许愿树/240天SVIP限时领), card_activity.big_card=模块卡,
+    // friend_forum=友情吧; 渲染条件 cardModuleData>1||smallAppList 非空即出
+    // "更多版块"标题。此前两版实现(置空 frs 主接口 DataRes.area_data/
+    // service_area/frs_bottom)上机无效, 因为主接口的这些字段不参与该 H5 区块。
+    // 做法: hook 两腿发送类的 g(TbWebView,int,JSONObject) 响应出口, 在推送前
+    // 清除 result 里的 card_activity/friend_forum 两键(area_data 是内容卡区,
+    // 与"更多版块"标题无关, 不动)。发送类名随版本混淆轮换, 按候选类名清单
+    // 逐个尝试(新名置首旧名保序, 见下方候选注释), 形状按 g 的唯一
+    // void(TbWebView,int,JSONObject) 实例方法回核, 不匹配即跳过该候选。
+    internal fun blockForumAreaCards() {
+        try {
+            val webViewClass = findClass("com.baidu.tieba.browser.TbWebView")
+            val jsonClass = org.json.JSONObject::class.java
+            var hooked = 0
+            // 直接扫已知实现类(类名随版本混淆轮换, 候选新名置首旧名保序:
+            // dataResultFast 腿 23.1.1.0=yua / 23.0.1.0=xra / 22.15.5.0=bqa / 22.15.1.1=dga,
+            // dataResultSlow 腿 23.1.1.0=zua / 23.0.1.0=yra / 22.15.5.0=cqa / 22.15.1.1=ega;
+            // 三版本反编译逐一对照 g(TbWebView,int,JSONObject) 形状与
+            // "frsPage.dataResult*" 事件一致, 基类抽象 g 同构
+            // (d4f/wye/xme), 低版本类名 miss 仅该腿落空不影响其余)
+            val candidates = mutableListOf<Class<*>>()
+            runCatching { candidates.add(findClass("com.baidu.tieba.yua")) }
+            runCatching { candidates.add(findClass("com.baidu.tieba.zua")) }
+            runCatching { candidates.add(findClass("com.baidu.tieba.xra")) }
+            runCatching { candidates.add(findClass("com.baidu.tieba.bqa")) }
+            runCatching { candidates.add(findClass("com.baidu.tieba.dga")) }
+            runCatching { candidates.add(findClass("com.baidu.tieba.yra")) }
+            runCatching { candidates.add(findClass("com.baidu.tieba.cqa")) }
+            runCatching { candidates.add(findClass("com.baidu.tieba.ega")) }
+            for (clazz in candidates) {
+                val g = clazz.declaredMethods.filter { md ->
+                    !Modifier.isStatic(md.modifiers) &&
+                        md.returnType == Void.TYPE &&
+                        md.parameterTypes.size == 3 &&
+                        md.parameterTypes[0] == webViewClass &&
+                        md.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                        md.parameterTypes[2] == jsonClass
+                }
+                // g 是 d4f 抽象方法在该子类的唯一实现; 重载不存在时单候选直接钩
+                if (g.size == 1) {
+                    hookBeforeMethod(g[0]) { param ->
+                        val result = param.args[2] as? org.json.JSONObject ?: return@hookBeforeMethod
+                        runCatching { result.remove("card_activity") }
+                        runCatching { result.remove("friend_forum") }
+                    }
+                    hooked++
+                }
+            }
+            if (hooked == 0 && Logger.isEnabled()) {
+                Logger.log("[更多版块诊断] 候选类均未命中(g 形状全 miss), 清理点落空")
+            }
+        } catch (ignored: Throwable) {
+        }
+    }
+
     // 悬浮条视图字段按类缓存(含 null 负缓存, 哨兵占位): 字段布局类级稳定,
     // 该钩点在吧页滚动中反复触发, 每次重扫 declaredFields 纯属浪费
     private val sFloatingBarFieldCache =

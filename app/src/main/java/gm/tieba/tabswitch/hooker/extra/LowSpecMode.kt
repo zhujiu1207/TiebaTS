@@ -335,12 +335,20 @@ class LowSpecMode : XposedContext(), IHooker, Obfuscated {
         // 请求尺寸: loadResourceHighPriority/loadResource 的第 4/5 参为期望宽高,
         // 进入 URL 的 &width=/&height= 由 CDN 服务端裁剪出图, 同时降低网络体积
         // 与解码位图内存; 0 表示无约束不改动
-        val resourceLoader = findClass("com.baidu.adp.lib.resourceLoader.BdResourceLoader")
+        // 23.1.1.0 z8.k → l → o，三层的第 4、5 参数仍为宽高。
+        val resourceLoader = XposedHelpers.findClassIfExists(
+            "com.baidu.adp.lib.resourceLoader.BdResourceLoader", sClassLoader
+        ) ?: findClass("com.baidu.tieba.z8")
+        val loadNames = if (resourceLoader.name == "com.baidu.tieba.z8") {
+            setOf("k", "l", "o")
+        } else {
+            setOf("loadResourceHighPriority", "loadResource")
+        }
         val maxSide = 720
         resourceLoader.declaredMethods.forEach { method ->
             val types = method.parameterTypes
-            if (method.name in setOf("loadResourceHighPriority", "loadResource") &&
-                types.size >= 5 &&
+            if (method.name in loadNames &&
+                types.size >= 5 && types[0] == String::class.java && types[1] == Int::class.javaPrimitiveType &&
                 types[3] == Int::class.javaPrimitiveType &&
                 types[4] == Int::class.javaPrimitiveType
             ) {

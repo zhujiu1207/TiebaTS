@@ -36,6 +36,8 @@ class AutoOpenSign : XposedContext(), IHooker {
             MAIN_TAB_ACTIVITY,
             "onCreate", Bundle::class.java
         ) { param ->
+            // 0:00-1:00 高峰期签到页拉不出有效签到状态, 跳过本轮(不写已拉起标记, 1 点后重试)
+            if (isPeakHourBlocked()) return@hookAfterMethod
             if (getIsOpenSignShown()) return@hookAfterMethod
             val activity = param.thisObject as? Activity ?: return@hookAfterMethod
             val main = android.os.Handler(android.os.Looper.getMainLooper())
