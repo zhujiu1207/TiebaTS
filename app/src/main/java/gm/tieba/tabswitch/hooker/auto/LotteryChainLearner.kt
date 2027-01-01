@@ -14,40 +14,44 @@ internal object LotteryChainLearner {
     // 自适应转换链识别失败的最大重试次数（每次重试都抓调用栈+扫描方法，成本高）
     private const val MAX_LEARN_ATTEMPTS = 5
 
-    // —— 22.11+ 自适应转换链（流量自学习）——
-    // 混淆类名随版本漂移（12.63=sp9…/12.74=dea…，22.11 全部失效），不再硬编码：
-    // vea 文本转换器与 wea 标记器从收/发消息流量自动捕获（同一消息对收发共用同一 vea 实例，
-    // 收消息持续发生故无需手动触发）；发送包装器从 repo 字段按方法形态定位（12.74 中
-    // 即构造器里 this.f=cn6.b() 的 dn6 实例）。旧版硬编码链在 doSend 中保留为回退
+    // 仅缓存匹配到的文本转换器。未命中时允许后续调用重试，避免锁死初始化时序。
     @Volatile
-    private var mConvVe: Any? = null
+    private var registered: LotteryTextConverter? = null
     @Volatile
-    private var mConvMarker: Any? = null
-
-    // 学习时定位到的发送方向转换方法（可能声明在转换器基类上，invoke 时按实例虚分派）
-    @Volatile
-    private var mConvSendMethod: java.lang.reflect.Method? = null
+    private var learned: Any? = null
     @Volatile
     private var mConvHooked = false
-    @Volatile
-    private var mChainLearned = false
-
     // 转换链识别失败重试计数（见 hook() 中 TbTextMsg 构造 hook 的上限保护）
     private val mLearnAttempts = java.util.concurrent.atomic.AtomicInteger(0)
 
-    // 链路是否已学习成功（供主类开跑前等待就绪）
-    internal val isChainLearned: Boolean get() = mChainLearned
+    private fun registeredConverter(): LotteryTextConverter? {
+        registered?.let { return it }
+        return resolveTextConverter(
+            findClass(LOTTERY_TEXT_MSG), findClass(LOTTERY_BASE_MSG), findClass(LOTTERY_CHAT_MSG_SDK), ::findClass
+        )?.also { registered = it }
+    }
 
-    // 自适应转换链学习：旁听 TbTextMsg 构造（收/发消息必经），从客户端调用栈识别
-    // vea 转换器类（同时具备 (wea,TbBaseMsg子类)->ChatMsg 与 (wea,ChatMsg子类)->TbBaseMsg
-    // 两形态），挂钩其转换方法；下一次收/发流量即捕获 converter(this) 与 marker(arg0)。
-    // 22.11 起混淆类名漂移（dea/bfa/nea 全部失效），不再硬编码，详见 doSend
+    internal fun isReady(): Boolean = learned != null || registeredConverter() != null
+
+    internal fun convertText(message: Any): Any? {
+        runCatching { registeredConverter()?.convert(message) }
+            .onFailure { lotteryTsLog("一键抽奖 注册表转换异常 -- "+(it.cause ?: it)) }
+            .getOrNull()?.let { return it }
+        val converter = learned ?: return null
+        return runCatching {
+            bindLearnedTextConverter(
+                converter, findClass(LOTTERY_BASE_MSG), findClass(LOTTERY_CHAT_MSG_SDK), ::findClass
+            )?.convert(message)
+        }.onFailure { lotteryTsLog("一键抽奖 自适应转换异常 -- "+(it.cause ?: it)) }.getOrNull()
+    }
+
+    // 注册表漂移时仍可从消息流量识别双向转换器；接收方向也用于消息过滤。
     internal fun install() {
         runCatching {
-            val tbMsgClass = findClass("com.baidu.tieba.im.lib.socket.msg.TbTextMsg")
+            val tbMsgClass = findClass(LOTTERY_TEXT_MSG)
             XposedBridge.hookAllConstructors(tbMsgClass, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (mConvHooked || mChainLearned) return
+                    if (mConvHooked || learned != null) return
                     // 识别失败(版本漂移导致栈里找不到转换器)时最多重试 MAX_LEARN_ATTEMPTS 次:
                     // 每次学习都要抓调用栈+扫描方法, 无上限会让每条 IM 消息构造都空转一次
                     if (mLearnAttempts.incrementAndGet() > MAX_LEARN_ATTEMPTS) return
@@ -68,7 +72,7 @@ internal object LotteryChainLearner {
     // 实证（毒消息样本触发路径较罕见），若模拟器复现毒消息场景异常需回查此处；
     // 不构造占位消息，避免伪造条目混入列表
     private fun learnConverterClasses() {
-        val tbBaseMsgClass = findClass("com.baidu.tieba.im.lib.socket.msg.TbBaseMsg")
+        val tbBaseMsgClass = findClass(LOTTERY_BASE_MSG)
         val chatMsgSdkClass = findClass(LOTTERY_CHAT_MSG_SDK)
         val frames = Thread.currentThread().stackTrace
             .map { it.className }
@@ -86,7 +90,6 @@ internal object LotteryChainLearner {
                     tbBaseMsgClass.isAssignableFrom(it.returnType)
             }
             if (recvMs.isEmpty()) continue
-            mConvSendMethod = sendM
             mConvHooked = true
             lotteryTsLog(
                 "一键抽奖 自适应转换链：识别到 vea=$clsName send=${sendM.name} " +
@@ -139,66 +142,11 @@ internal object LotteryChainLearner {
         }
     }
 
-    // 从收/发转换流量捕获 vea 实例与 wea 标记（同一消息对收发共用同一 vea 实例）
+    // 私聊和群聊共用转换器接口，收消息时捕获的策略不能用于群聊。
     private fun learnChainFrom(param: XC_MethodHook.MethodHookParam) {
-        if (mChainLearned) return
-        val conv = param.thisObject ?: return
-        val marker = param.args.getOrNull(0) ?: return
-        mConvVe = conv
-        mConvMarker = marker
-        mChainLearned = true
-        lotteryTsLog(
-            "一键抽奖 自适应转换链学习成功: vea=${conv.javaClass.name} wea=${marker.javaClass.name}"
-        )
-    }
-
-    // 供 doSend 使用的自适应转换链调用：走学习产物（捕获的转换器实例+方法）生成 ChatMsg。
-    // 返回 null 表示学习链不可用/调用失败，调用方回退具名/硬编码链。
-    // 发送必须用群聊 marker（okb.a）：收消息路径用的是私信 pkb.a，自学习若从
-    // 收流量捕获会拿到错误 marker（fkb.b 对 strategy 有非空校验，错误 marker 不抛但语义不对）
-    internal fun convertViaLearnedChain(
-        tbMsg: Any,
-        tbBaseMsgClass: Class<*>,
-        chatMsgSdkClass: Class<*>,
-        groupMarker: Any?
-    ): Any? {
-        if (!mChainLearned) return null
-        val conv = mConvVe
-        if (conv == null || mConvMarker == null) {
-            lotteryTsLog("一键抽奖 自适应转换链实例缺失(conv=${conv != null})，走旧版回退链")
-            return null
-        }
-        // 学习时缓存的方法（可能声明在基类，invoke 按实例虚分派）优先，再补一个形态重找的候选
-        val candidates = ArrayList<java.lang.reflect.Method>()
-        mConvSendMethod?.let { candidates.add(it) }
-        val shapeMatch = conv.javaClass.methods.firstOrNull { m ->
-            !m.isSynthetic && m.parameterTypes.size == 2 &&
-                tbBaseMsgClass.isAssignableFrom(m.parameterTypes[1]) &&
-                chatMsgSdkClass.isAssignableFrom(m.returnType)
-        }
-        if (shapeMatch != null && candidates.none { it === shapeMatch }) candidates.add(shapeMatch)
-        var chatMsg: Any? = null
-        for (bMethod in candidates) {
-            val marker = if (groupMarker != null &&
-                bMethod.parameterTypes[0].isInstance(groupMarker)
-            ) groupMarker else mConvMarker
-            try {
-                bMethod.isAccessible = true
-                chatMsg = bMethod.invoke(conv, marker, tbMsg)
-            } catch (tr: Throwable) {
-                // InvocationTargetException 只是被反射包裹，真正的失败原因在 cause 里
-                val cause = (tr as? java.lang.reflect.InvocationTargetException)?.cause ?: tr
-                lotteryTsLog(
-                    "一键抽奖 自适应转换链 ${conv.javaClass.name}.${bMethod.name} 异常: " +
-                        "${cause.javaClass.name}: ${cause.message}"
-                )
-                lotteryTsLog(android.util.Log.getStackTraceString(cause))
-            }
-            if (chatMsg != null) break
-        }
-        if (chatMsg == null) {
-            lotteryTsLog("一键抽奖 自适应转换链调用失败，走旧版回退链")
-        }
-        return chatMsg
+        if (learned != null) return
+        val converter = param.thisObject ?: return
+        learned = converter
+        lotteryTsLog("一键抽奖 自适应转换链学习成功: "+converter.javaClass.name)
     }
 }

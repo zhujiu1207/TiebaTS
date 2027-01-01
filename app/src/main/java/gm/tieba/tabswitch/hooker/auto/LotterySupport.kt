@@ -22,6 +22,23 @@ internal const val LOTTERY_CHAT_ROOM_DETAIL =
     "com.baidu.tieba.immessagecenter.chatgroup.grouppage.repo.entity.ChatRoomDetail"
 // IMSDK 消息模型类（未混淆、与贴吧版本解耦）
 internal const val LOTTERY_CHAT_MSG_SDK = "com.baidu.android.imsdk.chatmessage.messages.ChatMsg"
+internal const val LOTTERY_TEXT_MSG = "com.baidu.tieba.im.lib.socket.msg.TbTextMsg"
+internal const val LOTTERY_BASE_MSG = "com.baidu.tieba.im.lib.socket.msg.TbBaseMsg"
+
+// MsgSender 与 SendEmojiMsgHandler 的注册表及群聊策略必须同代配对。
+// 收到的消息还可能来自私聊（23.1.1.0 为 b7c），不能直接复用学习到的策略。
+internal val LOTTERY_GROUP_CONVERTERS = listOf(
+    "com.baidu.tieba.q6c" to "com.baidu.tieba.a7c", // 23.1.1.0
+    "com.baidu.tieba.o1c" to "com.baidu.tieba.y1c", // 23.0.1.0
+    "com.baidu.tieba.kyb" to "com.baidu.tieba.uyb", // 22.15.5.0
+    "com.baidu.tieba.ekb" to "com.baidu.tieba.okb"  // 22.11
+)
+
+// 12.74 / 12.63 的注册表、静态转换入口、群聊策略。
+internal val LOTTERY_LEGACY_CONVERTERS = listOf(
+    Triple("com.baidu.tieba.dea", "com.baidu.tieba.bfa", "com.baidu.tieba.nea"),
+    Triple("com.baidu.tieba.sp9", "com.baidu.tieba.qq9", "com.baidu.tieba.cq9")
+)
 
 // 群助手机器人默认名称/头像（uk 每个房间不同，运行时从房间数据获取；部分群机器人有自定义名称，
 // 但仍用默认头像，头像哈希前缀可作为识别兜底）

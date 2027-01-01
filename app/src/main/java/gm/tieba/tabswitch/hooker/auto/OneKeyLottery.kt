@@ -492,18 +492,13 @@ class OneKeyLottery : XposedContext(), IHooker {
                         WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TiebaTS:lotteryWifi"
                     ).also { it.acquire() }
                 }
-                // 22.11+ 自适应转换链依赖消息流量学习（收/发消息触发 TbTextMsg 构造）；
-                // 开跑前给 10s 窗口，未就绪不阻塞——doSend 会先试自学习链、失败自动回退硬编码链
-                if (!LotteryChainLearner.isChainLearned) {
-                    lotteryTsLog("一键抽奖 自适应转换链未就绪，等待消息流量（最多10s）")
-                    val learnDeadline = System.currentTimeMillis() + 10_000L
-                    while (!LotteryChainLearner.isChainLearned && System.currentTimeMillis() < learnDeadline) {
+                // 注册表可直接解析时无需等待收消息，漂移时才给流量学习留出窗口。
+                if (!LotteryChainLearner.isReady()) {
+                    lotteryTsLog("一键抽奖 转换链未就绪，等待消息流量（最多10s）")
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 10_000L
+                    while (android.os.SystemClock.elapsedRealtime() < deadline && !LotteryChainLearner.isReady()) {
                         Thread.sleep(500)
                     }
-                    XposedBridge.log(
-                        if (LotteryChainLearner.isChainLearned) "一键抽奖 自适应转换链就绪"
-                        else "一键抽奖 自适应转换链未学习到，走硬编码回退"
-                    )
                 }
                 // 台账日快照：本轮全程（含跨午夜）沿用同一日期口径（快照逻辑见 LotteryLedger.beginRun）
                 LotteryLedger.beginRun()
@@ -1345,7 +1340,7 @@ class OneKeyLottery : XposedContext(), IHooker {
         return LotteryHistoryFetch.fetchRecentMessages(getContext().applicationContext, task.roomId) != null
     }
 
-    // 单次发送：TbTextMsg(+at_user_list+robot_params) -> repo 父类补全 -> 转换器(自适应学习) -> 包装器(形态定位)。
+    // 单次发送：TbTextMsg(+at_user_list+robot_params) -> repo 父类补全 -> 文本转换器 -> 包装器。
     // 返回发送应答描述：ok(...) / err(...) / miss（挂真实 listener 拿应答，发送失败不再不可见）
     private fun doSend(
         context: android.content.Context, repo: Any, roomId: Long,
@@ -1369,7 +1364,7 @@ class OneKeyLottery : XposedContext(), IHooker {
         }
 
         // 走客户端自己的生产链路：ck9.A 补全字段（含气泡等）→ 转换器生成 SDK 消息 → f96.o 发送
-        val tbMsgClass = findClass("com.baidu.tieba.im.lib.socket.msg.TbTextMsg")
+        val tbMsgClass = findClass(LOTTERY_TEXT_MSG)
         val tbMsg = XposedHelpers.callStaticMethod(tbMsgClass, "create", "@$botName$LOTTERY_COMMAND")
         val atTypeUser = XposedHelpers.getStaticObjectField(
             findClass("com.baidu.tieba.im.lib.socket.msg.TbAtUserInfo\$AtType"), "USER"
@@ -1387,7 +1382,7 @@ class OneKeyLottery : XposedContext(), IHooker {
 
         // repo.z -> ck9.A：补 sessionId/msgId/msgKey/发送者/气泡 等全部字段
         // （结构定位：沿父类链找唯一参数为 TbBaseMsg 的非合成方法，12.63=ck9 / 12.74=c8a 均适用）
-        val tbBaseMsgClass = findClass("com.baidu.tieba.im.lib.socket.msg.TbBaseMsg")
+        val tbBaseMsgClass = findClass(LOTTERY_BASE_MSG)
         var zMethod: java.lang.reflect.Method? = null
         var clazz: Class<*>? = repo.javaClass
         while (clazz != null && zMethod == null) {
@@ -1400,64 +1395,10 @@ class OneKeyLottery : XposedContext(), IHooker {
         zMethod.isAccessible = true
         zMethod.invoke(repo, tbMsg)
 
-        // 转换器：三级回退。
-        // ① 22.11 具名链（vea/wea/bfa 的漂移名）：注册表 ekb.c.b(TbTextMsg)→lkb 转换器，
-        //    群聊 marker=okb.a，转换为 fkb.b(xkb,TbBaseMsg)。注册表按消息类型精确查实例，
-        //    且不经 clb.a 包装（它 catch 后返回 null 吞异常），失败原因直接可见——首选。
-        // ② 流量自学习链（未来版本混淆名漂移后的兜底）。局限：22.11 注册表按消息类型各持
-        //    一个转换器实例（lkb=文本、ikb=系统消息…），自学习从流量捕获到的实例类型取决于
-        //    首次流量，跨类型复用会 ClassCastException——由 marker 兼容性检查与异常捕获兜住，
-        //    失败后落到 ③
-        // ③ 12.x 旧版硬编码链（dea/sp9 系列）
         val chatMsgSdkClass = findClass(LOTTERY_CHAT_MSG_SDK)
-        var chatMsg: Any? = null
-        val groupMarker = runCatching {
-            XposedHelpers.getStaticObjectField(findClass("com.baidu.tieba.okb"), "a")
-        }.getOrNull()
-        if (chatMsg == null) {
-            runCatching {
-                val registry = XposedHelpers.getStaticObjectField(findClass("com.baidu.tieba.ekb"), "c")
-                    ?: error("ekb.c 注册表为 null")
-                val wkb = XposedHelpers.callMethod(registry, "b", tbMsg.javaClass)
-                    ?: error("ekb 注册表未命中 ${tbMsg.javaClass.name}")
-                // groupMarker 为 null 的唯一原因是外层同一调用已失败(okb.a 反射抛错,
-                // 字段查找是确定性的, 重复调用必然同样失败)——此前"内层重试一次"是
-                // 死回退, 改为显式报错, 失败原因在日志里可读
-                val marker = groupMarker ?: error("群聊 marker(okb.a)反射失败, 22.11 转换链不可用")
-                chatMsg = XposedHelpers.callMethod(wkb, "b", marker, tbMsg)
-                if (chatMsg != null) {
-                    lotteryTsLog("一键抽奖($roomId) 22.11转换链成功: wkb=${wkb.javaClass.name}")
-                }
-            }.onFailure {
-                lotteryTsLog("一键抽奖($roomId) 22.11转换链异常: ${it.javaClass.name}: ${it.message}")
-            }
-        }
-        if (chatMsg == null) {
-            // 自学习链（未来版本混淆名漂移后的兜底）：实例/方法已由 LotteryChainLearner
-            // 从流量捕获；未学习到时返回 null 直接落旧版回退链
-            chatMsg = LotteryChainLearner.convertViaLearnedChain(
-                tbMsg, tbBaseMsgClass, chatMsgSdkClass, groupMarker
-            )
-            if (chatMsg != null) {
-                lotteryTsLog("一键抽奖($roomId) 自适应转换链成功")
-            }
-        }
-        if (chatMsg == null) {
-            // 旧版硬编码回退（12.63=sp9/qq9/cq9/f96，12.74=dea/bfa/nea/cn6）
-            for ((registryName, callerName, markerField) in listOf(
-                Triple("com.baidu.tieba.dea", "com.baidu.tieba.bfa", "com.baidu.tieba.nea"),
-                Triple("com.baidu.tieba.sp9", "com.baidu.tieba.qq9", "com.baidu.tieba.cq9")
-            )) {
-                runCatching {
-                    val registry = XposedHelpers.getStaticObjectField(findClass(registryName), "c")
-                    val converter = XposedHelpers.callMethod(registry, "b", tbMsg.javaClass)
-                    val marker = XposedHelpers.getStaticObjectField(findClass(markerField), "a")
-                    chatMsg = XposedHelpers.callStaticMethod(findClass(callerName), "a", converter, marker, tbMsg)
-                }
-                if (chatMsg != null) break
-            }
-        }
-        chatMsg ?: throw NoSuchMethodError("msg converter")
+        val chatMsg = LotteryChainLearner.convertText(tbMsg)
+            ?: convertLegacyText(tbMsg, chatMsgSdkClass, ::findClass)
+            ?: throw NoSuchMethodError("msg converter")
 
         // 发送：包装器方法形态 (Context, long, ChatMsg, listener)，自带安全参数。
         // 22.11+ 优先从 repo 字段按形态定位包装器实例（12.74 中即构造器里 this.f=cn6.b()

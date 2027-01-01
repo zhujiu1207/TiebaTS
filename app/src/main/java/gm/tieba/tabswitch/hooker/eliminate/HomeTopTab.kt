@@ -14,6 +14,7 @@ import gm.tieba.tabswitch.dao.Preferences.putBoolean
 import gm.tieba.tabswitch.dao.Preferences.putStringSet
 import gm.tieba.tabswitch.dao.Preferences.remove
 import gm.tieba.tabswitch.hooker.IHooker
+import gm.tieba.tabswitch.hookSafely
 import gm.tieba.tabswitch.logBoth
 import gm.tieba.tabswitch.util.dipToPx
 import gm.tieba.tabswitch.util.fixAlertDialogWidth
@@ -22,11 +23,40 @@ import gm.tieba.tabswitch.widget.Switch
 import gm.tieba.tabswitch.widget.TbToast
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
-import kotlin.concurrent.thread
+import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicBoolean
 
-// 22.11 顶部Tab数据层: 数据源类的 i() 是顶栏tab列表的唯一数据源——读取本地缓存/网络数据,
-// 解析为tab条目并在缺失时补插默认的推荐/直播后返回; NewScrollFragmentAdapter 据此建页,
-// 顶栏strip(NewHomeTabBarLayout)又完全由适配器驱动, 因此在此单点处理后两端保持一致。
+private const val TAB_TYPE_FOLLOW = 0
+private const val TAB_TYPE_RECOMMEND = 1
+private const val FOLLOW_TAB_NAME = "关注"
+
+internal class HomeTab(val value: Any, val type: Int, val name: String?)
+
+internal fun visibleHomeTabs(
+    entries: List<HomeTab>, hidden: Set<String>, createFollow: () -> Any?
+): List<HomeTab> {
+    // 三版条目的 f() 均把负类型、空名称视为无效，不能将这些项算作保留页。
+    val valid = entries.filter { it.type >= 0 && !it.name.isNullOrEmpty() }
+    if (valid.isEmpty()) return emptyList()
+    val hideFollow = FOLLOW_TAB_NAME in hidden
+    val visible = valid.filterNotTo(ArrayList()) {
+        it.name in hidden || (hideFollow && it.type == TAB_TYPE_FOLLOW)
+    }
+    if (!hideFollow && valid.none { it.type == TAB_TYPE_FOLLOW }) {
+        createFollow()?.let { follow ->
+            val anchor = visible.indexOfFirst { it.type == TAB_TYPE_RECOMMEND }
+            visible.add(anchor + 1, HomeTab(follow, TAB_TYPE_FOLLOW, FOLLOW_TAB_NAME))
+        }
+    }
+    // 导入旧名单或服务端缩减频道后可能全部命中，保留宿主原条目及其完整配置。
+    if (visible.isEmpty()) {
+        visible.add(valid.firstOrNull { it.type == TAB_TYPE_RECOMMEND } ?: valid.first())
+    }
+    return visible
+}
+
+// 23.1.1.0 的 NewScrollFragmentAdapter 初始化用 xkb.k() 生成的列表，
+// O/Z 通过 xkb.i() 对比签名和重建页面。两处必须执行同一过滤，旧版只需 i()。
 // 直播Tab此前删不掉的根因即数据源 c() 会在缺失时强制补插直播, 数据/视图层删除均无法根治。
 // 22.11 默认不带关注Tab, 关闭态时在此注入原生关注页(由适配器建 ConcernFragment)。
 // 隐藏直播/有料/关注/三角洲/S16 等已合并为"隐藏顶部Tab"(home_top_tab_hide):
@@ -86,62 +116,62 @@ class HomeTopTab : XposedContext(), IHooker {
             gm.tieba.tabswitch.dao.Preferences.registerOnSharedPreferenceChangeListener(sPrefsListener)
         } catch (ignored: Throwable) {
         }
-        try {
-            val method = resolveTabListSource()
-            method.isAccessible = true
-            sTabListMethod = method
-            hookAfterMethod(method) { param ->
-                sTabSourceRef = WeakReference(param.thisObject)
-                @Suppress("UNCHECKED_CAST")
-                val tabs = param.result as? List<Any?> ?: return@hookAfterMethod
-                // 复制式过滤: 原地修改在宿主返回不可变列表(Arrays.asList/List.of)时抛
-                // UnsupportedOperationException 中断回调, 已生效的删除保留而后续开关
-                // 与关注Tab注入被跳过(半生效); 原地修改也会污染宿主复用的缓存列表。
-                // 删除+注入可能相互抵消(条数不变内容已变), 故不做条数比对, 恒写回副本
-                // 逐项隔离: 条目字段漂移(getIntField 抛 NoSuchFieldError)时只损失该
-                // 开关对应项, working 的部分修改仍写回——param.result 在最后一行,
-                // 中途异常被外层吞掉等于本次全部开关失效且无日志
-                fun isolate(tag: String, action: () -> Unit) {
-                    runCatching(action).onFailure {
-                        // 每次读取顶栏数据都会触发回调, 仅首次失败落日志防刷屏
-                        if (sTabOpFailLogged.compareAndSet(false, true)) {
-                            logBoth("HomeTopTab: [$tag] 失败 -- $it")
-                        }
-                    }
-                }
-                val working = ArrayList<Any?>(tabs)
-                // 合并开关开启时按弹窗勾选的名称集合过滤; "关注"勾选时额外按
-                // type 0 移除并抑制注入(注入条目与原生条目的展示名一致, 名称过滤
-                // 已可命中, 按 type 移除兜底服务端下发条目名称异常的情况)
-                val hideNames = if (switch("home_top_tab_hide")) {
-                    getStringSet("home_top_tab_hide_names")
-                } else {
-                    emptySet()
-                }
-                if (FOLLOW_TAB_NAME in hideNames) {
-                    isolate("hide_follow") { removeTabType(working, TAB_TYPE_FOLLOW) }
-                } else {
-                    isolate("inject_follow") { injectFollowTab(working) }
-                }
-                if (hideNames.isNotEmpty()) {
-                    isolate("hide_selected") { removeTabNames(working, hideNames) }
-                }
-                // 快照最终Tab名(去重保序)供设置弹窗展示: 用户看到的条目才能被勾选,
-                // 含注入的关注Tab; 弹窗打开时通常已加载首页顶栏, 快照即实时数据
-                runCatching {
-                    val names = LinkedHashSet<String>()
-                    for (item in working) {
-                        val name = item?.let { XposedHelpers.getObjectField(it, "b") as? String }
-                        if (!name.isNullOrEmpty()) names.add(name)
-                    }
-                    sTabNamesSnapshot = ArrayList(names)
-                }
-                param.result = working
+        val source = runCatching { resolveTabListSource() }.getOrElse {
+            logBoth("HomeTopTab: 数据源解析失败 -- $it")
+            return
+        }
+        hookSafely("HomeTopTab", "初始化") {
+            source.isAccessible = true
+            registerTabSource(source)
+            sTabListMethod = source
+        }
+        if (source.declaringClass.name == "com.baidu.tieba.xkb") {
+            hookSafely("HomeTopTab", "缓存刷新") {
+                val cache = source.declaringClass.getDeclaredMethod("i")
+                check(!Modifier.isStatic(cache.modifiers) && cache.returnType == List::class.java)
+                registerTabSource(cache)
             }
-        } catch (tr: Throwable) {
-            // 数据源解析失败时 home_top_tab 数据层整体失效(过滤/注入全灭):
-            // 不能完全静默, 留一次性线索(类名随版本漂移属预期降级)
-            logBoth("HomeTopTab: 数据源解析/注册失败(版本漂移时预期降级) -- $tr")
+        }
+    }
+
+    private fun registerTabSource(method: Method) {
+        val firstRead = AtomicBoolean(true)
+        hookAfterMethod(method) { param ->
+            sTabSourceRef = WeakReference(param.thisObject)
+            // i() 用 null 表示缓存未就绪，不能把它变成只有关注的有效更新。
+            val tabs = param.result as? List<*> ?: return@hookAfterMethod
+            if (tabs.isEmpty()) return@hookAfterMethod
+            val hidden = if (switch("home_top_tab_hide")) {
+                getStringSet("home_top_tab_hide_names")
+            } else {
+                emptySet()
+            }
+            // 只读一次条目字段，在副本上过滤，避免修改宿主缓存。
+            val entries = runCatching {
+                tabs.filterNotNull().map { item ->
+                    val type = XposedHelpers.getIntField(item, "a")
+                    val name = XposedHelpers.getObjectField(item, "b") as? String
+                    HomeTab(item, type, name)
+                }
+            }.getOrElse {
+                logTabFailure("read", it)
+                return@hookAfterMethod
+            }
+            val visible = visibleHomeTabs(entries, hidden) {
+                runCatching { createFollowTab() }.onFailure { logTabFailure("inject_follow", it) }.getOrNull()
+            }
+            if (visible.isEmpty()) return@hookAfterMethod
+            sTabNamesSnapshot = visible.mapNotNull { it.name }.distinct()
+            param.result = visible.mapTo(ArrayList()) { it.value }
+            if (firstRead.compareAndSet(true, false)) {
+                logBoth("HomeTopTab: ${method.declaringClass.simpleName}.${method.name} 顶栏 ${tabs.size} → ${visible.size}")
+            }
+        }
+    }
+
+    private fun logTabFailure(tag: String, error: Throwable) {
+        if (sTabOpFailLogged.compareAndSet(false, true)) {
+            logBoth("HomeTopTab: [$tag] 失败 -- $error")
         }
     }
 
@@ -157,7 +187,7 @@ class HomeTopTab : XposedContext(), IHooker {
             val clazz = runCatching { findClass(name) }.getOrNull() ?: continue
             val methodName = if (name == "com.baidu.tieba.xkb") "k" else "i"
             val source = clazz.declaredMethods.singleOrNull { method ->
-                method.name == methodName && method.parameterTypes.isEmpty() &&
+                method.name == methodName && !Modifier.isStatic(method.modifiers) && method.parameterTypes.isEmpty() &&
                     method.returnType == java.util.List::class.java
             } ?: continue
             mEntryClass = resolveEntryClass(name)
@@ -201,52 +231,20 @@ class HomeTopTab : XposedContext(), IHooker {
         throw ClassNotFoundException("home_top_tab: no tab entry class found")
     }
 
-    // 移除指定 tab_type 的条目 (uo6.a)
-    private fun removeTabType(tabs: MutableList<Any?>, type: Int) {
-        val iterator = tabs.iterator()
-        while (iterator.hasNext()) {
-            val item = iterator.next() ?: continue
-            if (XposedHelpers.getIntField(item, "a") == type) {
-                iterator.remove()
-            }
-        }
-    }
-
-    // 按展示名称集合移除条目 (uo6.b): 三角洲等游戏频道 tab 由服务端下发,
-    // tab_type 不固定, 以展示名称为准; 名称随热更新变化后集合失配自然失效,
-    // 由用户在设置弹窗重新勾选
-    private fun removeTabNames(tabs: MutableList<Any?>, names: Set<String>) {
-        val iterator = tabs.iterator()
-        while (iterator.hasNext()) {
-            val item = iterator.next() ?: continue
-            val name = XposedHelpers.getObjectField(item, "b") as? String
-            if (name != null && name in names) {
-                iterator.remove()
-            }
-        }
-    }
-
-    // 注入原生关注页(type 0), 置于推荐Tab之后; 已存在则不重复注入
-    private fun injectFollowTab(tabs: MutableList<Any?>) {
-        for (item in tabs) {
-            if (item != null && XposedHelpers.getIntField(item, "a") == TAB_TYPE_FOLLOW) {
-                return
-            }
-        }
+    private fun createFollowTab(): Any {
         val follow = XposedHelpers.newInstance(findClass(mEntryClass))
         XposedHelpers.setIntField(follow, "a", TAB_TYPE_FOLLOW)
         XposedHelpers.setObjectField(follow, "b", FOLLOW_TAB_NAME)
         XposedHelpers.setObjectField(follow, "c", FOLLOW_TAB_CODE)
         XposedHelpers.setIntField(follow, "i", 1)
-        val anchor = tabs.indexOfFirst { it != null && XposedHelpers.getIntField(it, "a") == TAB_TYPE_RECOMMEND }
-        tabs.add(if (anchor >= 0) anchor + 1 else 0, follow)
+        return follow
     }
 
     private var mEntryClass: String = "com.baidu.tieba.qq6"
 
     companion object {
         // Tab 操作首次失败日志标志: 数据源读取回调高频触发, 逐次落盘会刷屏
-        private val sTabOpFailLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val sTabOpFailLogged = AtomicBoolean(false)
 
         // 当前Tab栏条目名快照: 数据源回调每次以最终列表(含注入的关注)刷新,
         // 供实时扫描失败时兜底展示
@@ -259,9 +257,6 @@ class HomeTopTab : XposedContext(), IHooker {
         @Volatile
         private var sTabListMethod: Method? = null
 
-        private const val TAB_TYPE_FOLLOW = 0
-        private const val TAB_TYPE_RECOMMEND = 1
-        private const val FOLLOW_TAB_NAME = "关注"
         private const val FOLLOW_TAB_CODE = "concern"
         private const val LIVE_TAB_NAME = "直播"
 
@@ -360,6 +355,10 @@ class HomeTopTab : XposedContext(), IHooker {
                 // 正向按钮点击置空后重挂, 避免未校验时系统默认直接 dismiss
                 alert.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                     val selected = switchByName.filterValues { it.isOn() }.keys.toSet()
+                    if (selected.size == switchByName.size) {
+                        TbToast.showTbToast("请至少保留一个顶部Tab", TbToast.LENGTH_SHORT)
+                        return@setOnClickListener
+                    }
                     if (selected.isNotEmpty()) {
                         putStringSet("home_top_tab_hide_names", selected)
                         putBoolean("home_top_tab_hide", true)

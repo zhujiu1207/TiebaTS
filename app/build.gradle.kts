@@ -10,7 +10,7 @@ plugins {
 // 主版本*10000 + 次版本*1000 + 修订*100(尾数两位留量), 两段式口径见 AGENTS.md
 // "versionCode 维护规则"——测试轮尾数可 +1 递增(54201/54202…仅本机验证),
 // 推送阶段重置回 base(5.4.2 -> 54200, 5.4.3 -> 54300), 单调不减是硬约束
-val commitCount = 55000
+val commitCount = 55001
 val commitCountSinceLatestTag = "0"
 // compileSdk 37.0 才能引用 API 37 的行为差异常量; targetSdk 保持 34 不动,
 // 避免宿主行为因 targetSdk 提升而变化(本模块 hook 的是贴吧, 不是自身)
